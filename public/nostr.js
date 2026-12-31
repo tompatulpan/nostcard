@@ -316,36 +316,42 @@ export async function deleteCard(relays, nsec, cardId) {
  *   need a moment to apply the deletion). verifyTimeoutMs: per-relay read
  *   timeout for each verification round.
  * @returns {Promise<Array<{relay: string, accepted: boolean, deleted: boolean, verified: boolean}>>}
- *   accepted=false means the deletion request never reached the relay (an
- *   empty read from such a relay proves nothing); deleted=false only when the
- *   relay verifiably still serves the event after the retry; verified=false
- *   means the check was inconclusive.
+ *   accepted: the relay accepted the deletion request. deleted=false only when
+ *   it verifiably still serves the event after the retry. verified: a connected
+ *   relay answered that it no longer serves the event, whether or not it
+ *   accepted the request.
  */
 export async function deleteCardVerified(relays, nsec, cardId, { verifyDelayMs = 1500, verifyTimeoutMs = 3000 } = {}) {
   const npub = getPublicKey(nsec);
 
-  // Relay still serving the card? 'yes' only on a definitive event; 'no' on a
-  // clean empty read; 'unknown' on timeout or error (inconclusive).
+  // Relay still serving the card? 'yes' only on a definitive event; 'no' only
+  // when a connected relay ends an empty read with EOSE; otherwise 'unknown'.
+  // Not SimplePool.get: it also returns null for an unreachable relay.
   const check = async (relay) => {
-    let timer;
+    let timer, sub;
     try {
-      const event = await Promise.race([
-        sharedPool.get([relay], {
+      const connection = await sharedPool.ensureRelay(relay, { connectionTimeout: verifyTimeoutMs });
+      return await new Promise(resolve => {
+        timer = setTimeout(() => resolve('unknown'), verifyTimeoutMs);
+        sub = connection.subscribe([{
           kinds:   [CARD_KIND, LEGACY_CARD_KIND],
           authors: [npub],
           '#d':    [cardId],
-        }),
-        new Promise(resolve => { timer = setTimeout(() => resolve(TIMED_OUT), verifyTimeoutMs); }),
-      ]);
-      if (event === TIMED_OUT) return 'unknown';
-      return event ? 'yes' : 'no';
+        }], {
+          onevent: () => resolve('yes'),
+          oneose:  () => resolve('no'),
+          onclose: () => resolve('unknown'),
+          // nostr-tools fakes an EOSE after this long — keep it behind our timer
+          eoseTimeout: verifyTimeoutMs + 1000,
+        });
+      });
     } catch {
       return 'unknown';
     } finally {
       clearTimeout(timer);
+      sub?.close();
     }
   };
-  const TIMED_OUT = Symbol('timeout');
   const accepted = new Set();
   const request = async (targets) => {
     for (const r of await deleteCard(targets, nsec, cardId)) {
@@ -356,7 +362,7 @@ export async function deleteCardVerified(relays, nsec, cardId, { verifyDelayMs =
     relay,
     accepted: accepted.has(relay),
     deleted:  state !== 'yes',
-    verified: accepted.has(relay) && state === 'no',
+    verified: state === 'no',
   });
 
   await request(relays);

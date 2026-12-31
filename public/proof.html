@@ -2,7 +2,8 @@
 <html lang="sv" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <!-- Also set here because GitHub Pages ignores _headers — keep the two in sync -->
+  <!-- Also set here because GitHub Pages ignores _headers. A <meta> CSP cannot carry
+       frame-ancestors (theme-boot.js guards framing); ws: is for local dev relays. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; connect-src 'self' wss: ws:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <meta name="referrer" content="no-referrer" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />

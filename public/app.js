@@ -1067,9 +1067,16 @@ document.getElementById('btn-delete-card').addEventListener('click', async () =>
     btn.textContent = t('editor.btn.delete');
     return;
   }
-  const undeletedRelays = results.filter(r => !r.deleted).map(r => r.relay);
-  const unsentRelays    = sent ? results.filter(r => !r.accepted && r.deleted).map(r => r.relay) : [];
-
+  // One line per outcome; relays that accepted and verifiably dropped the card
+  // (or never served it) need none.
+  const notices = [
+    ['alert.delete.partial',     r => r.accepted && !r.deleted],
+    ['alert.delete.unsent',      r => sent && !r.accepted && !r.verified],
+    ['alert.delete.unconfirmed', r => r.accepted && r.deleted && !r.verified],
+  ].flatMap(([message, matches]) => {
+    const relays = results.filter(matches).map(r => r.relay);
+    return relays.length ? [t(message, { relays: relays.join(', ') })] : [];
+  });
   const remaining = getCards().filter(c => c.id !== activeCardId);
   saveCards(remaining);
   addDeletedCard(card.id);
@@ -1086,12 +1093,7 @@ document.getElementById('btn-delete-card').addEventListener('click', async () =>
   btn.disabled    = false;
   btn.textContent = t('editor.btn.delete');
 
-  if (undeletedRelays.length > 0) {
-    alert(t('alert.delete.partial', { relays: undeletedRelays.join(', ') }));
-  }
-  if (unsentRelays.length > 0) {
-    alert(t('alert.delete.unsent', { relays: unsentRelays.join(', ') }));
-  }
+  if (notices.length) alert(notices.join('\n\n'));
 
   // Refresh the sync snapshot so another device pulling a stale copy doesn't
   // re-import (and re-publish) the deleted card. Fire-and-forget: the push
@@ -2400,7 +2402,7 @@ async function confirmPairJoin(identity, peerPayload, myCard) {
   const myPayload = { naddr: naddrEncode(myCard.npub, myCard.id, myCard.relays), key: myCard.key, label: myCard.label };
   try {
     const results = await publishPairingPayload(DEFAULT_RELAYS, identity.pairNsec, identity.pairKeyRaw, 'b', myPayload);
-    if (!results.some(r => r.ok)) throw new Error('No relay accepted the pairing response');
+    if (!results.some(r => r.ok)) throw new Error(t('status.publish.noRelay'));
   } catch {
     document.getElementById('pair-join-loading').classList.add('hidden');
     showPairJoinError(t('pair.join.error.detail'));
@@ -3159,7 +3161,7 @@ document.getElementById('btn-recovery-remove').addEventListener('click', async (
   btn.disabled = true;
   try {
     const results = await removeRecoveryData(card.relays, hexToBytes(card.nsec), activeCardId);
-    if (!results.some(r => r.ok)) throw new Error('No relay accepted the deletion request');
+    if (!results.some(r => r.ok)) throw new Error(t('status.publish.noRelay'));
     const cards = getCards();
     const idx   = cards.findIndex(c => c.id === activeCardId);
     if (idx >= 0) { delete cards[idx].recovery; saveCards(cards); }

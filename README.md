@@ -81,7 +81,7 @@ npm run dev          # serves public/ at http://localhost:8123
 
 No build step. nostr-tools is bundled into `public/vendor/nostr-tools.js` (rebuild with `npm run build:vendor`) — no CDN is used at runtime.
 
-`npm run dev` enforces the same security headers as production via `public/serve.json`. Production headers live in `public/_headers` (Cloudflare Pages). Each page also carries the CSP and referrer policy as `<meta>` tags, for hosts that ignore `_headers` — keep them in sync.
+`npm run dev` enforces the same security headers as production via `public/serve.json`. Production headers live in `public/_headers` (Cloudflare Pages). Each page also carries the CSP and referrer policy as `<meta>` tags, for hosts that ignore `_headers` — keep the resource rules in step (a `<meta>` CSP cannot set `frame-ancestors`, and it allows `ws:` for local test relays).
 
 ---
 

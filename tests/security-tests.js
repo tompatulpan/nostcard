@@ -83,12 +83,16 @@ async function testPublishResults() {
   const { publishCard, deleteCardVerified, generateKeypair } = await import('../public/nostr.js');
   const { WebSocketServer } = await import('ws');
 
-  // Accepts or rejects each event according to the path it was sent to
+  // Behaviour is chosen by the path: /accept and /reject answer EVENT with that
+  // verdict. Reads get an empty EOSE from /reject and are refused elsewhere.
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await new Promise(resolve => server.once('listening', resolve));
   server.on('connection', (ws, req) => ws.on('message', raw => {
-    const [type, event] = JSON.parse(raw);
-    if (type === 'EVENT') ws.send(JSON.stringify(['OK', event.id, req.url !== '/reject', 'blocked']));
+    const [type, data] = JSON.parse(raw);
+    if (type === 'EVENT') ws.send(JSON.stringify(['OK', data.id, req.url !== '/reject', 'blocked']));
+    if (type === 'REQ') {
+      ws.send(JSON.stringify(req.url === '/reject' ? ['EOSE', data] : ['CLOSED', data, 'auth-required: no']));
+    }
   }));
   const base = `ws://127.0.0.1:${server.address().port}`;
   const dead = 'ws://127.0.0.1:1';
@@ -99,8 +103,11 @@ async function testPublishResults() {
   check('rejecting relay reported failed', published[1].ok === false);
   check('unreachable relay reported failed', published[2].ok === false);
 
-  const [deletion] = await deleteCardVerified([dead], nsec, 'testcard', { verifyDelayMs: 0 });
-  check('unsent deletion is neither accepted nor verified', !deletion.accepted && !deletion.verified);
+  const [unreachable, refusesReads, emptyRead] = await deleteCardVerified(
+    [dead, `${base}/accept`, `${base}/reject`], nsec, 'testcard', { verifyDelayMs: 0 });
+  check('unreachable relay: deletion neither accepted nor verified', !unreachable.accepted && !unreachable.verified);
+  check('refused read does not verify deletion', refusesReads.accepted && !refusesReads.verified);
+  check('empty read verifies even when the request was rejected', !emptyRead.accepted && emptyRead.verified);
   server.close();
 }
 

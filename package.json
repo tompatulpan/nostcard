@@ -8,12 +8,14 @@
   },
   "devDependencies": {
     "esbuild": "^0.28.1",
-    "wrangler": "^4.85.0"
+    "wrangler": "^4.85.0",
+    "ws": "^8.23.4"
   },
   "scripts": {
     "dev": "npx --yes serve public -l 8123 --no-clipboard",
     "build:vendor": "esbuild vendor-entry.js --bundle --format=esm --minify --outfile=public/vendor/nostr-tools.js",
-    "deploy": "wrangler pages deploy public --project-name nostcard"
+    "deploy": "wrangler pages deploy public --project-name nostcard",
+    "test": "node tests/security-tests.js && node tools/smoke-utils.mjs && node tools/smoke-sync.mjs"
   },
   "license": "MIT",
   "notes": [
