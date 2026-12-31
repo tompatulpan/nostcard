@@ -8,8 +8,8 @@
  *   - Protects against a PASSIVE leak of localStorage contents (e.g. a
  *     synced browser-profile backup or a dump scraped by local malware).
  *   - Does NOT protect against XSS on this origin — injected script can
- *     simply re-run the same derivation. The HTTP CSP (public/_headers,
- *     script-src 'self') is the primary XSS defence.
+ *     simply re-run the same derivation. The CSP (script-src 'self', set in
+ *     public/_headers and each page's <meta>) is the primary XSS defence.
  *
  * Design notes:
  *   - The key is derived from stable factors only (app salt + origin).
@@ -28,7 +28,7 @@
  * Honest scope: this protects against a *passive* leak of localStorage data
  * (e.g. a synced browser-profile dump). It does NOT protect against XSS on
  * this origin — an injected script can simply re-run this derivation, which
- * is why the HTTP CSP (public/_headers) is the primary XSS defence.
+ * is why the CSP (public/_headers and page <meta>) is the primary XSS defence.
  *
  * Deliberately NOT part of the derivation input:
  *   - navigator.userAgent — it changes on every browser update, which would

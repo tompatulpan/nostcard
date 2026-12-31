@@ -186,6 +186,8 @@
 .modal h3 { font-size: 18px; margin-bottom: 8px; }
 
 /* Confirm modal body keeps the paragraph breaks used by the dialog texts. */
+/* Confirmations open from inside other modals (Sync, Recovery) — stack above them */
+#modal-confirm { z-index: 210; }
 #modal-confirm-body { white-space: pre-line; }
 
 .share-url-box {

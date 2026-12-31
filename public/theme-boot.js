@@ -16,6 +16,12 @@
  */
 (function () {
   var root = document.documentElement;
+  // Clickjacking guard: a <meta> CSP cannot set frame-ancestors and GitHub
+  // Pages sends no X-Frame-Options, so never render inside a frame.
+  if (window.top !== window.self) {
+    root.style.display = 'none';
+    return;
+  }
   root.classList.add('boot-pending');
   setTimeout(function () { root.classList.remove('boot-pending'); }, 2000);
   try {

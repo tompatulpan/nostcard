@@ -63,7 +63,9 @@ nostcard/
     nostr.js                  Nostr layer: publish, fetch, naddr encode/decode
     crypto.js                 AES-256-GCM helpers (Web Crypto API)
     vcard.js                  vCard 3.0 builder and parser
-    style.css                 shared styles
+    css/                      stylesheets split by concern; load order defines the
+                              cascade: theme.css → base.css → components.css →
+                              responsive.css (media-query overrides, always last)
     qrcode.js                 QR code library (copied from previous project)
   package.json                nostr-tools dependency + optional dev server
 ```

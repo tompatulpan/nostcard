@@ -175,8 +175,8 @@ async function decryptRecoveryEvent(event, npub, passphrase) {
  * @param {string[]}   relays  WebSocket relay URLs
  * @param {Uint8Array} nsec    Card owner's private key (raw 32 bytes)
  * @param {string}     cardId  Card identifier (d-tag)
- * @returns {Promise<void>}
+ * @returns {Promise<Array<{relay: string, ok: boolean}>>}
  */
 export async function removeRecoveryData(relays, nsec, cardId) {
-  await deleteRecoveryEvent(relays, nsec, cardId);
+  return deleteRecoveryEvent(relays, nsec, cardId);
 }

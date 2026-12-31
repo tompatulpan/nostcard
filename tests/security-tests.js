@@ -79,6 +79,31 @@ async function testSignatureVerification() {
   check('tampered wire event rejected', verifyEvent(JSON.parse(JSON.stringify({ ...ev, content: 'evil' }))) === false);
 }
 
+async function testPublishResults() {
+  const { publishCard, deleteCardVerified, generateKeypair } = await import('../public/nostr.js');
+  const { WebSocketServer } = await import('ws');
+
+  // Accepts or rejects each event according to the path it was sent to
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise(resolve => server.once('listening', resolve));
+  server.on('connection', (ws, req) => ws.on('message', raw => {
+    const [type, event] = JSON.parse(raw);
+    if (type === 'EVENT') ws.send(JSON.stringify(['OK', event.id, req.url !== '/reject', 'blocked']));
+  }));
+  const base = `ws://127.0.0.1:${server.address().port}`;
+  const dead = 'ws://127.0.0.1:1';
+
+  const { nsec } = generateKeypair();
+  const published = await publishCard([`${base}/accept`, `${base}/reject`, dead], nsec, 'testcard', 'blob');
+  check('accepting relay reported ok', published[0].ok === true);
+  check('rejecting relay reported failed', published[1].ok === false);
+  check('unreachable relay reported failed', published[2].ok === false);
+
+  const [deletion] = await deleteCardVerified([dead], nsec, 'testcard', { verifyDelayMs: 0 });
+  check('unsent deletion is neither accepted nor verified', !deletion.accepted && !deletion.verified);
+  server.close();
+}
+
 // ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
@@ -86,6 +111,7 @@ async function testSignatureVerification() {
 await testPassphraseValidation();
 await testSecureStorage();
 await testSignatureVerification();
+await testPublishResults();
 
 const failed = results.filter(r => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} passed`);

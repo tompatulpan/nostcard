@@ -81,7 +81,7 @@ npm run dev          # serves public/ at http://localhost:8123
 
 No build step. nostr-tools is bundled into `public/vendor/nostr-tools.js` (rebuild with `npm run build:vendor`) — no CDN is used at runtime.
 
-`npm run dev` enforces the same security headers as production via `public/serve.json`. Production headers live in `public/_headers` (Cloudflare Pages).
+`npm run dev` enforces the same security headers as production via `public/serve.json`. Production headers live in `public/_headers` (Cloudflare Pages). Each page also carries the CSP and referrer policy as `<meta>` tags, for hosts that ignore `_headers` — keep them in sync.
 
 ---
 
@@ -117,6 +117,8 @@ The repo ships with a deploy workflow (`.github/workflows/deploy.yml`) that publ
 3. GitHub serves the site at `https://<username>.github.io/<repo>/` and redeploys automatically on every push.
 
 **Working deployment:** <https://tompatulpan.github.io/nostcard>
+
+GitHub Pages ignores `_headers`: only the `<meta>` CSP and referrer policy apply there. It cannot send `X-Frame-Options` or `frame-ancestors`, so `theme-boot.js` hides the page when it is framed.
 
 ---
 
@@ -176,7 +178,7 @@ On a trusted device, the recipient view offers a **Download .vcf** button. This 
 
 ### Known residual risks (accepted)
 
-- **Card keys live in plaintext `localStorage`** (`e2e:cards` holds each card's `nsec` + AES key). Any XSS on the page's origin could read them. The primary defence is the strict HTTP CSP (`public/_headers`: `script-src 'self'`, `object-src 'none'`), not encryption — a page-origin script could re-derive any wrapper key anyway. The sync identity is additionally stored encrypted (`secureStorage.js`), which protects against a *passive* leak of a browser-profile dump, not against XSS.
+- **Card keys live in plaintext `localStorage`** (`e2e:cards` holds each card's `nsec` + AES key). Any XSS on the page's origin could read them. The primary defence is the strict CSP (`public/_headers` and each page's `<meta>`: `script-src 'self'`, `object-src 'none'`), not encryption — a page-origin script could re-derive any wrapper key anyway. The sync identity is additionally stored encrypted (`secureStorage.js`), which protects against a *passive* leak of a browser-profile dump, not against XSS.
 - **The sync passphrase equals full keyring access.** The sync snapshot on the relays contains every card's private key, encrypted only under the 8-word passphrase (≈88 bits, 600k PBKDF2 iterations). Anyone holding the passphrase can read *and overwrite* the snapshot. Losing it means losing sync (the cards on each device and the share links keep working); leaking it means total compromise — rotate keys if in doubt.
 - **Sync is last-writer-wins** — no conflict resolution or version pinning. Two devices editing concurrently can clobber each other; a malicious passphrase holder can wipe the snapshot (recoverable by pushing again from any device).
 - **Relay deletions are best-effort** (NIP-09). Deleting a card also overwrites the relay event with an empty one, but relays that ignore deletions may retain history — assume anything published is permanently public.

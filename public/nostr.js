@@ -169,20 +169,7 @@ export async function publishCard(relays, nsec, cardId, encryptedBlob) {
     content:    encryptedBlob,
   }, nsec);
 
-  const publishPromises = relays.map(async relay => {
-    try {
-      await sharedPool.publish([relay], event);
-      return { relay, ok: true };
-    } catch {
-      return { relay, ok: false };
-    }
-  });
-
-  // Use allSettled so a single relay failure doesn't abort the rest
-  const settled = await Promise.allSettled(publishPromises);
-  return settled.map(r =>
-    r.status === 'fulfilled' ? r.value : { relay: '?', ok: false }
-  );
+  return publishToRelays(relays, event);
 }
 
 // ---------------------------------------------------------------------------
@@ -290,7 +277,7 @@ function isVerifiedEvent(event) {
  * @param {string[]}   relays  WebSocket relay URLs
  * @param {Uint8Array} nsec    Owner's private key (raw 32 bytes)
  * @param {string}     cardId  Card identifier
- * @returns {Promise<void>}
+ * @returns {Promise<Array<{relay: string, ok: boolean}>>} which relays accepted the request
  */
 export async function deleteCard(relays, nsec, cardId) {
   const npub = getPublicKey(nsec);
@@ -306,7 +293,7 @@ export async function deleteCard(relays, nsec, cardId) {
   };
 
   const event = finalizeEvent(template, nsec);
-  await Promise.allSettled(relays.map(relay => sharedPool.publish([relay], event)));
+  return publishToRelays(relays, event);
 }
 
 /**
@@ -328,9 +315,11 @@ export async function deleteCard(relays, nsec, cardId) {
  *   verifyDelayMs: pause after publishing before the first check (relays
  *   need a moment to apply the deletion). verifyTimeoutMs: per-relay read
  *   timeout for each verification round.
- * @returns {Promise<Array<{relay: string, deleted: boolean, verified: boolean}>>}
- *   deleted=false only when the relay verifiably still serves the event
- *   after the retry; verified=false means the check was inconclusive.
+ * @returns {Promise<Array<{relay: string, accepted: boolean, deleted: boolean, verified: boolean}>>}
+ *   accepted=false means the deletion request never reached the relay (an
+ *   empty read from such a relay proves nothing); deleted=false only when the
+ *   relay verifiably still serves the event after the retry; verified=false
+ *   means the check was inconclusive.
  */
 export async function deleteCardVerified(relays, nsec, cardId, { verifyDelayMs = 1500, verifyTimeoutMs = 3000 } = {}) {
   const npub = getPublicKey(nsec);
@@ -357,9 +346,20 @@ export async function deleteCardVerified(relays, nsec, cardId, { verifyDelayMs =
     }
   };
   const TIMED_OUT = Symbol('timeout');
-  const toResult = (relay, state) => ({ relay, deleted: state !== 'yes', verified: state === 'no' });
+  const accepted = new Set();
+  const request = async (targets) => {
+    for (const r of await deleteCard(targets, nsec, cardId)) {
+      if (r.ok) accepted.add(r.relay);
+    }
+  };
+  const toResult = (relay, state) => ({
+    relay,
+    accepted: accepted.has(relay),
+    deleted:  state !== 'yes',
+    verified: accepted.has(relay) && state === 'no',
+  });
 
-  await deleteCard(relays, nsec, cardId);
+  await request(relays);
   await sleep(verifyDelayMs);
 
   const firstRound = await Promise.all(relays.map(async relay => ({ relay, state: await check(relay) })));
@@ -368,7 +368,7 @@ export async function deleteCardVerified(relays, nsec, cardId, { verifyDelayMs =
   // One retry round for relays that verifiably still serve the card
   const failedRelays = firstRound.filter(r => r.state === 'yes').map(r => r.relay);
   if (failedRelays.length > 0) {
-    await deleteCard(failedRelays, nsec, cardId);
+    await request(failedRelays);
     await sleep(verifyDelayMs);
     const retryRound = await Promise.all(failedRelays.map(async relay => ({ relay, state: await check(relay) })));
     const retryMap = new Map(retryRound.map(r => [r.relay, toResult(r.relay, r.state)]));
@@ -407,19 +407,7 @@ export async function publishSyncEvent(relays, syncNsec, encryptedBlob) {
 
   const event = finalizeEvent(template, syncNsec);
 
-  const publishPromises = relays.map(async relay => {
-    try {
-      await sharedPool.publish([relay], event);
-      return { relay, ok: true };
-    } catch {
-      return { relay, ok: false };
-    }
-  });
-
-  const settled = await Promise.allSettled(publishPromises);
-  return settled.map(r =>
-    r.status === 'fulfilled' ? r.value : { relay: '?', ok: false }
-  );
+  return publishToRelays(relays, event);
 }
 
 /**
@@ -469,7 +457,7 @@ export async function deleteSyncEvent(relays, syncNsec) {
   };
 
   const event = finalizeEvent(template, syncNsec);
-  await Promise.allSettled(relays.map(relay => sharedPool.publish([relay], event)));
+  await publishToRelays(relays, event);
 }
 
 // ---------------------------------------------------------------------------
@@ -498,19 +486,7 @@ export async function publishRecoveryEvent(relays, nsec, cardId, content) {
     content,
   }, nsec);
 
-  const publishPromises = relays.map(async relay => {
-    try {
-      await sharedPool.publish([relay], event);
-      return { relay, ok: true };
-    } catch {
-      return { relay, ok: false };
-    }
-  });
-
-  const settled = await Promise.allSettled(publishPromises);
-  return settled.map(r =>
-    r.status === 'fulfilled' ? r.value : { relay: '?', ok: false }
-  );
+  return publishToRelays(relays, event);
 }
 
 /**
@@ -563,7 +539,7 @@ export async function fetchRecoveryEvents(relays, npub, cardId, { fallbackRelays
  * @param {string[]}   relays  WebSocket relay URLs
  * @param {Uint8Array} nsec    Owner's private key (raw 32 bytes)
  * @param {string}     cardId  Card identifier (d-tag)
- * @returns {Promise<void>}
+ * @returns {Promise<Array<{relay: string, ok: boolean}>>}
  */
 export async function deleteRecoveryEvent(relays, nsec, cardId) {
   const npub = getPublicKey(nsec);
@@ -573,7 +549,7 @@ export async function deleteRecoveryEvent(relays, nsec, cardId) {
     tags:       [['a', `${RECOVERY_KIND}:${npub}:${cardId}`]],
     content:    'deleted',
   }, nsec);
-  await Promise.allSettled(relays.map(relay => sharedPool.publish([relay], event)));
+  return publishToRelays(relays, event);
 }
 
 // ---------------------------------------------------------------------------
@@ -601,19 +577,7 @@ export async function publishPairingSlot(relays, pairNsec, slot, encryptedBlob) 
 
   const event = finalizeEvent(template, pairNsec);
 
-  const publishPromises = relays.map(async relay => {
-    try {
-      await sharedPool.publish([relay], event);
-      return { relay, ok: true };
-    } catch {
-      return { relay, ok: false };
-    }
-  });
-
-  const settled = await Promise.allSettled(publishPromises);
-  return settled.map(r =>
-    r.status === 'fulfilled' ? r.value : { relay: '?', ok: false }
-  );
+  return publishToRelays(relays, event);
 }
 
 /**
@@ -663,7 +627,7 @@ export async function deletePairingSlots(relays, pairNsec) {
   };
 
   const event = finalizeEvent(template, pairNsec);
-  await Promise.allSettled(relays.map(relay => sharedPool.publish([relay], event)));
+  await publishToRelays(relays, event);
 }
 
 // ---------------------------------------------------------------------------
@@ -736,6 +700,22 @@ export function sameCardAddress(naddrA, naddrB) {
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+/**
+ * Publish one event to each relay and report which ones accepted it.
+ * SimplePool.publish returns an *array* of promises, and resolves (does not
+ * reject) with "connection failure: …" when a relay cannot be reached.
+ */
+function publishToRelays(relays, event) {
+  return Promise.all(relays.map(async relay => {
+    try {
+      const [reason] = await Promise.all(sharedPool.publish([relay], event));
+      return { relay, ok: !String(reason).startsWith('connection failure') };
+    } catch {
+      return { relay, ok: false };
+    }
+  }));
+}
 
 /**
  * Validate a relay URL. Accepts wss:// always; ws:// only from a local

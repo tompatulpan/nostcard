@@ -1004,6 +1004,11 @@ async function saveCard() {
 
     const allOk = results.every(r => r.ok);
     const okCount = results.filter(r => r.ok).length;
+    if (okCount === 0) {
+      status.textContent = t('status.publish.failed', { error: t('status.publish.noRelay') });
+      status.className   = 'status-msg error';
+      return;
+    }
     status.textContent = allOk
       ? t('status.published.all',     { ok: okCount, total: results.length })
       : t('status.published.partial', { ok: okCount, total: results.length });
@@ -1042,14 +1047,28 @@ document.getElementById('btn-delete-card').addEventListener('click', async () =>
   // really no longer served (one retry per relay that still has it). Deletion
   // on Nostr is a request, not a guarantee — relays that verifiably keep
   // serving the event are reported to the user instead of failing silently.
-  let undeletedRelays = [];
+  let results = [];
   try {
     const nsecBytes = hexToBytes(card.nsec);
-    const results   = await deleteCardVerified(card.relays, nsecBytes, activeCardId);
-    undeletedRelays = results.filter(r => !r.deleted).map(r => r.relay);
+    results = await deleteCardVerified(card.relays, nsecBytes, activeCardId);
   } catch (err) {
     reportError(err, 'app.delete-card');
   }
+
+  // Removing the card also discards its signing key, so ask first when no
+  // relay received the request — it could never be sent again.
+  const sent = results.some(r => r.accepted);
+  if (!sent && !(await openConfirmModal({
+    title:        t('dialog.confirm.generic.title'),
+    body:         t('dialog.delete.unsent.confirm', { label: card.label }),
+    confirmLabel: t('editor.btn.delete'),
+  }))) {
+    btn.disabled    = false;
+    btn.textContent = t('editor.btn.delete');
+    return;
+  }
+  const undeletedRelays = results.filter(r => !r.deleted).map(r => r.relay);
+  const unsentRelays    = sent ? results.filter(r => !r.accepted && r.deleted).map(r => r.relay) : [];
 
   const remaining = getCards().filter(c => c.id !== activeCardId);
   saveCards(remaining);
@@ -1069,6 +1088,9 @@ document.getElementById('btn-delete-card').addEventListener('click', async () =>
 
   if (undeletedRelays.length > 0) {
     alert(t('alert.delete.partial', { relays: undeletedRelays.join(', ') }));
+  }
+  if (unsentRelays.length > 0) {
+    alert(t('alert.delete.unsent', { relays: unsentRelays.join(', ') }));
   }
 
   // Refresh the sync snapshot so another device pulling a stale copy doesn't
@@ -1123,7 +1145,7 @@ document.getElementById('btn-rotate-key').addEventListener('click', async () => 
     })();
 
     if (!fields) {
-      status.textContent = 'No cached fields — save the card first before rotating the key.';
+      status.textContent = t('status.rotate.no.fields');
       status.className   = 'status-msg error';
       return;
     }
@@ -1136,6 +1158,15 @@ document.getElementById('btn-rotate-key').addEventListener('click', async () => 
     const results = await publishCard(card.relays, nsecBytes, activeCardId, blob);
     localStorage.setItem(STORAGE_KEYS.relayStatus(activeCardId), JSON.stringify(results));
 
+    // Keep the old key unless a relay holds the new version — otherwise the
+    // old links would stay live while the app reports them as revoked.
+    const okCount = results.filter(r => r.ok).length;
+    if (okCount === 0) {
+      status.textContent = t('status.rotate.unpublished');
+      status.className   = 'status-msg error';
+      return;
+    }
+
     // Persist the new key; invalidate any stored recipient trust (stale sessions)
     const cards = getCards();
     const idx   = cards.findIndex(c => c.id === activeCardId);
@@ -1143,11 +1174,9 @@ document.getElementById('btn-rotate-key').addEventListener('click', async () => 
     localStorage.removeItem(STORAGE_KEYS.trust(activeCardId)); // legacy key format
     localStorage.removeItem(STORAGE_KEYS.trust(`${card.npub}:${activeCardId}`));
 
-    const allOk   = results.every(r => r.ok);
-    const okCount = results.filter(r => r.ok).length;
-    status.textContent = allOk
-      ? `Key rotated ✓ (${okCount}/${results.length} relays) — old links are now invalid`
-      : `Key rotated on ${okCount}/${results.length} relays — old links are now invalid`;
+    const allOk = okCount === results.length;
+    status.textContent = t(allOk ? 'status.rotated.all' : 'status.rotated.partial',
+      { ok: okCount, total: results.length });
     status.className = allOk ? 'status-msg success' : 'status-msg';
 
     // Open share modal so the owner can immediately copy the new link
@@ -1155,7 +1184,7 @@ document.getElementById('btn-rotate-key').addEventListener('click', async () => 
 
     setTimeout(() => { status.textContent = ''; }, 6000);
   } catch (err) {
-    status.textContent = 'Key rotation failed: ' + err.message;
+    status.textContent = t('status.rotate.failed', { error: err.message });
     status.className   = 'status-msg error';
   } finally {
     btn.disabled = false;
@@ -2208,7 +2237,8 @@ async function beginPairStart(card) {
 
   const payload = { naddr: naddrEncode(card.npub, card.id, card.relays), key: card.key, label: card.label };
   try {
-    await publishPairingPayload(DEFAULT_RELAYS, pairNsec, pairKeyRaw, 'a', payload);
+    const results = await publishPairingPayload(DEFAULT_RELAYS, pairNsec, pairKeyRaw, 'a', payload);
+    if (!results.some(r => r.ok)) throw new Error(t('status.publish.noRelay'));
   } catch (err) {
     statusEl.textContent = t('pair.start.publish.failed', { error: err.message });
     statusEl.className   = 'status-msg error';
@@ -2369,7 +2399,8 @@ async function confirmPairJoin(identity, peerPayload, myCard) {
 
   const myPayload = { naddr: naddrEncode(myCard.npub, myCard.id, myCard.relays), key: myCard.key, label: myCard.label };
   try {
-    await publishPairingPayload(DEFAULT_RELAYS, identity.pairNsec, identity.pairKeyRaw, 'b', myPayload);
+    const results = await publishPairingPayload(DEFAULT_RELAYS, identity.pairNsec, identity.pairKeyRaw, 'b', myPayload);
+    if (!results.some(r => r.ok)) throw new Error('No relay accepted the pairing response');
   } catch {
     document.getElementById('pair-join-loading').classList.add('hidden');
     showPairJoinError(t('pair.join.error.detail'));
@@ -2790,8 +2821,7 @@ document.getElementById('btn-sync-generate').addEventListener('click', async () 
 
     document.getElementById('sync-setup-section').classList.add('hidden');
     document.getElementById('sync-manage-section').classList.remove('hidden');
-    const allOk = results.every(r => r.ok);
-    setSyncStatus(allOk ? t('sync.status.pushed') : t('sync.status.pushed.partial'), !allOk);
+    showPushResult(results);
   } catch (err) {
     alert(t('alert.sync.error', { error: err.message }));
   } finally {
@@ -2890,8 +2920,17 @@ async function pushSyncSnapshot() {
   const syncNsec   = hexToBytes(identity.syncNsecHex);
   const syncKeyRaw = base64urlToBytes(identity.syncKeyRaw);
   const results    = await pushSyncData(DEFAULT_RELAYS, syncNsec, syncKeyRaw, buildSyncPayload());
-  saveSyncMeta({ ...getSyncMeta(), lastPushedAt: new Date().toISOString() });
+  if (results.some(r => r.ok)) {
+    saveSyncMeta({ ...getSyncMeta(), lastPushedAt: new Date().toISOString() });
+  }
   return results;
+}
+
+function showPushResult(results) {
+  const okCount = results.filter(r => r.ok).length;
+  if (okCount === 0) return setSyncStatus(t('sync.status.push.failed'), true);
+  const allOk = okCount === results.length;
+  setSyncStatus(allOk ? t('sync.status.pushed') : t('sync.status.pushed.partial'), !allOk);
 }
 
 async function pushSyncNow() {
@@ -2900,9 +2939,7 @@ async function pushSyncNow() {
   const btn = document.getElementById('btn-sync-push');
   btn.disabled = true;
   try {
-    const results = await pushSyncSnapshot();
-    const allOk = results.every(r => r.ok);
-    setSyncStatus(allOk ? t('sync.status.pushed') : t('sync.status.pushed.partial'), !allOk);
+    showPushResult(await pushSyncSnapshot());
   } catch (err) {
     reportError(err, 'app.sync-push');
     setSyncStatus(t('alert.sync.error', { error: err.message }), true);
@@ -2945,10 +2982,15 @@ document.getElementById('btn-sync-delete').addEventListener('click', async () =>
   const btn = document.getElementById('btn-sync-delete');
   btn.disabled = true;
   try {
-    await deleteSyncData(DEFAULT_RELAYS, hexToBytes(identity.syncNsecHex), base64urlToBytes(identity.syncKeyRaw));
+    const results = await deleteSyncData(DEFAULT_RELAYS, hexToBytes(identity.syncNsecHex), base64urlToBytes(identity.syncKeyRaw));
+    // Keep the identity when nothing was overwritten, so the user can retry
+    if (!results.some(r => r.ok)) {
+      setSyncStatus(t('alert.sync.delete.failed'), true);
+      return;
+    }
     clearSyncIdentity();
     document.getElementById('modal-sync').classList.add('hidden');
-    alert(t('alert.sync.deleted'));
+    alert(t(results.every(r => r.ok) ? 'alert.sync.deleted' : 'alert.sync.deleted.partial'));
   } catch (err) {
     setSyncStatus(t('alert.sync.error', { error: err.message }), true);
   } finally {
@@ -2968,10 +3010,10 @@ document.getElementById('btn-sync-rotate').addEventListener('click', async () =>
     btn.disabled = true;
     try {
       const results = await deleteSyncData(DEFAULT_RELAYS, hexToBytes(identity.syncNsecHex), base64urlToBytes(identity.syncKeyRaw));
-      if (!results.some(r => r.ok)) alert(t('alert.sync.rotate.partial'));
+      if (!results.some(r => r.ok)) return alert(t('alert.sync.rotate.partial'));
     } catch (err) {
       reportError(err, 'app.sync-rotate');
-      alert(t('alert.sync.rotate.partial'));
+      return alert(t('alert.sync.rotate.partial'));
     } finally {
       btn.disabled = false;
     }
@@ -3116,7 +3158,8 @@ document.getElementById('btn-recovery-remove').addEventListener('click', async (
   const btn = document.getElementById('btn-recovery-remove');
   btn.disabled = true;
   try {
-    await removeRecoveryData(card.relays, hexToBytes(card.nsec), activeCardId);
+    const results = await removeRecoveryData(card.relays, hexToBytes(card.nsec), activeCardId);
+    if (!results.some(r => r.ok)) throw new Error('No relay accepted the deletion request');
     const cards = getCards();
     const idx   = cards.findIndex(c => c.id === activeCardId);
     if (idx >= 0) { delete cards[idx].recovery; saveCards(cards); }
