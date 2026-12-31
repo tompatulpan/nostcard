@@ -183,6 +183,16 @@ On a trusted device, the recipient view offers a **Download .vcf** button. This 
 - **Sync is last-writer-wins** — no conflict resolution or version pinning. Two devices editing concurrently can clobber each other; a malicious passphrase holder can wipe the snapshot (recoverable by pushing again from any device).
 - **Relay deletions are best-effort** (NIP-09). Deleting a card also overwrites the relay event with an empty one, but relays that ignore deletions may retain history — assume anything published is permanently public.
 
+### Future risks: AI and quantum computers (plain language)
+
+**Short answer: your data is safe for anything practical — with one small asterisk.**
+
+- **How your data is protected today.** Your card details are locked with the same kind of encryption banks and governments use (AES-256). Even the fastest computers on Earth would need longer than the age of the universe to break it by guessing. Recovery passphrases are 8 randomly generated words — deliberately not something you invent yourself, because humans are predictable and computers are good at guessing human choices.
+- **What about AI?** AI doesn't change the math. It can't "figure out" encryption — there is nothing to figure out, only trillions of wrong guesses. What AI *can* do is help criminals trick *people* (fake messages, phishing) into handing over passwords. That is why the app never lets you type your own weak passphrase and why the passphrase is shown only once.
+- **What about quantum computers?** Future quantum machines could, in principle, break one specific part of the system — the Nostr layer that carries encrypted access requests (NIP-44, which relies on secp256k1 key exchange). But this affects **all of Nostr and most of the internet**, not just this app; when the world upgrades (years before any machine is powerful enough), this app upgrades with it. Your actual card content is protected by a second, separate lock (AES-256) that quantum computers only weaken slightly — still far beyond reach. Experts do not expect machines capable of this before roughly 2035–2045, if ever.
+- **What if the connection itself (HTTPS/TLS) is broken?** Two very different cases. The connection between your browser and the Nostr relays carries only encrypted data, so breaking it reveals nothing new — the relays already see only ciphertext, and forged events are rejected by signature checks. The connection between your browser and the *website serving the app* is the sensitive one: an attacker who could tamper with it could serve a modified app that steals your keys — no encryption-breaking needed. That is why the app ships with strict security headers (CSP, frame protection) and why you should only ever use the official HTTPS address.
+- **What you should do:** nothing different. Use a generated passphrase, store it somewhere safe, delete recovery data you no longer need, and only open card links from the official HTTPS address.
+
 ## File structure
 
 ```
