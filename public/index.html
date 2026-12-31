@@ -217,8 +217,12 @@
             <a id="btn-verify-privacy" href="proof.html" class="btn btn-ghost btn-lg" style="width:100%;text-decoration:none" data-i18n="share.btn.verify">🔍 Verify privacy</a>
           </div>
 
-          <div style="margin-top:12px">
+          <div id="rotate-key-row" style="margin-top:12px">
             <button id="btn-rotate-key" class="btn btn-ghost btn-lg" style="width:100%" data-i18n="share.btn.rotate" data-i18n-title="share.btn.rotate.title" title="Generate a new encryption key — all previous share links will stop working">🔄 Rotate key</button>
+          </div>
+
+          <div style="margin-top:12px">
+            <button id="btn-access-requests" class="btn btn-ghost btn-lg hidden" style="width:100%" data-i18n="access.btn.open">✉️ Access requests</button>
           </div>
 
           <div style="margin-top:12px">
@@ -292,7 +296,27 @@
             <button id="btn-create-next" class="btn btn-primary" data-i18n="btn.next">Next</button>
           </div>
         </div>
-        <!-- Step 2: optional Nostr identity -->
+        <!-- Step 2: sharing mode -->
+        <div id="create-step-mode" class="hidden">
+          <h3 data-i18n="create.wizard.mode.heading">How should this card be shared?</h3>
+          <p class="muted" data-i18n="create.wizard.mode.body">Link mode puts the decryption key in the link — anyone with the link can read the card. Approval mode links contain no secret: each person asks for access and you approve them one by one. The choice is permanent for this card.</p>
+          <div class="trust-choices">
+            <button id="btn-create-mode-link" class="btn btn-trust-yes">
+              <span class="trust-choice-icon">🔗</span>
+              <span class="trust-choice-label" data-i18n="create.wizard.mode.link.label">Secret link</span>
+              <span class="trust-choice-hint" data-i18n="create.wizard.mode.link.hint">Anyone with the link can read — simple, but the link is the password</span>
+            </button>
+            <button id="btn-create-mode-approval" class="btn btn-trust-yes">
+              <span class="trust-choice-icon">✉️</span>
+              <span class="trust-choice-label" data-i18n="create.wizard.mode.approval.label">Approval required</span>
+              <span class="trust-choice-hint" data-i18n="create.wizard.mode.approval.hint">Safe to post publicly — you approve each person</span>
+            </button>
+          </div>
+          <div class="modal-actions">
+            <button id="btn-create-mode-back" class="btn btn-ghost" data-i18n="btn.back">Back</button>
+          </div>
+        </div>
+        <!-- Step 3: optional Nostr identity (link mode only) -->
         <div id="create-step-nsec" class="hidden">
           <h3 data-i18n="create.wizard.nsec.heading">Nostr identity — optional</h3>
           <p class="muted" data-i18n="dialog.create.identity.prompt">Optional, for Nostr users: paste your existing Nostr private key (nsec…) to sign this card with your real Nostr identity. If you don't know what an nsec is, just leave this empty — a fresh anonymous identity is generated automatically, which is what most people want.</p>
@@ -311,15 +335,19 @@
     <div id="modal-share" class="modal-overlay hidden">
       <div class="modal">
         <h3><span data-i18n="share.modal.prefix">Share — </span><strong id="share-label"></strong></h3>
-        <p class="muted" data-i18n-html="share.modal.warning">⚠️ Treat this link like a password — anyone who has it can read the card. The decryption key is in the <code>#fragment</code>, which browsers never send to any server.</p>
+        <p id="share-warning-link" class="muted" data-i18n-html="share.modal.warning">⚠️ Treat this link like a password — anyone who has it can read the card. The decryption key is in the <code>#fragment</code>, which browsers never send to any server.</p>
+        <p id="share-warning-approval" class="muted hidden" data-i18n-html="share.modal.warning.approval">This link contains <strong>no secret</strong> — it is safe to post publicly. Anyone can ask for access, but only people you approve can read the card. Approve requests in the editor under <strong>Access requests</strong>.</p>
         <p class="muted" style="font-size:0.85rem;margin-top:0.5rem" data-i18n="share.modal.relay.note">Relays store only ciphertext. Update timestamps are visible to relay operators.</p>
 
-        <p class="muted" style="margin-top:1rem;margin-bottom:0.25rem;font-size:0.85rem" data-i18n="share.modal.url.label">🔗 Share link — opens the card in any browser:</p>
+        <p id="share-url-label" class="muted" style="margin-top:1rem;margin-bottom:0.25rem;font-size:0.85rem">🔗 Share link — opens the card in any browser:</p>
         <div class="share-url-box">
           <input id="share-url" type="text" readonly />
           <button id="btn-copy-url" class="btn btn-ghost btn-sm" data-i18n="btn.copy">Copy</button>
         </div>
 
+        <p id="share-approval-note" class="muted hidden" style="font-size:0.85rem;margin-top:0.5rem" data-i18n="share.approval.note">Approval mode: the link holds no key. Recipients request access and appear under Access requests in the editor, where you approve each person after comparing verification codes.</p>
+
+        <div id="share-linkmode-fields">
         <p class="muted" style="margin-top:0.75rem;margin-bottom:0.25rem;font-size:0.85rem" data-i18n="share.modal.compact.label">📦 Compact link — no web address needed; paste it into the app under Contacts:</p>
         <div class="share-url-box">
           <input id="share-compact" type="text" readonly />
@@ -346,12 +374,38 @@
             <button id="btn-copy-key" class="btn btn-ghost btn-sm" data-i18n="btn.copy">Copy</button>
           </div>
         </details>
+        </div><!-- /#share-linkmode-fields -->
 
         <div id="qr-container" class="qr-container"></div>
 
         <div class="modal-actions">
           <button id="btn-save-qr"     class="btn btn-ghost btn-sm" data-i18n="btn.save.qr">Save QR as PNG</button>
           <button id="btn-modal-close" class="btn btn-ghost" data-i18n="btn.close">Close</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── Access requests modal (approval-mode cards) ─────────────────────── -->
+    <div id="modal-access" class="modal-overlay hidden">
+      <div class="modal">
+        <h3><span data-i18n="access.modal.prefix">Access — </span><strong id="access-label"></strong></h3>
+        <p class="muted" data-i18n="access.modal.body">People who opened the invite link appear here. Compare codes by phone or in person before approving: type the six words the requester reads out — Approve unlocks only when all six match.</p>
+
+        <div style="margin-top:0.75rem">
+          <p class="muted" style="margin-bottom:0.25rem;font-size:0.85rem" data-i18n="access.cardcode.label">Card code — read these six words to the requester so they can verify your card:</p>
+          <p id="access-card-code" style="font-family:monospace;font-weight:600;word-break:break-word"></p>
+        </div>
+
+        <div id="access-requests-list" style="margin-top:1rem"></div>
+        <p id="access-empty" class="muted hidden" data-i18n="access.empty">No pending requests.</p>
+
+        <h4 style="margin-top:1.25rem" data-i18n="access.approved.heading">Approved</h4>
+        <div id="access-approved-list"></div>
+
+        <p id="access-status" class="status-msg" style="margin-top:0.75rem"></p>
+
+        <div class="modal-actions">
+          <button id="btn-access-close" class="btn btn-ghost" data-i18n="btn.close">Close</button>
         </div>
       </div>
     </div>

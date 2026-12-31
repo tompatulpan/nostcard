@@ -32,7 +32,8 @@
 
 import { generateKey, encryptVCard, decryptVCard, keyToFragment, fragmentToKey, generateRandom } from './crypto.js';
 import { buildVCard, parseVCard } from './vcard.js';
-import { generateKeypair, derivePublicKey, parseSecretKey, publishCard, fetchCard, deleteCardVerified, naddrEncode, naddrDecode, npubEncode, sameCardAddress, isValidRelayUrl, DEFAULT_RELAYS, CARD_KIND } from './nostr.js';
+import { generateKeypair, derivePublicKey, parseSecretKey, publishCard, fetchCard, deleteCardVerified, naddrEncode, naddrDecode, npubEncode, sameCardAddress, isValidRelayUrl, DEFAULT_RELAYS, CARD_KIND, fetchRequests, publishGrant, publishOwnerState } from './nostr.js';
+import * as approval from './approval.js';
 import { initI18n, t, setLang, getCurrentLang, applyTranslations, formatDate } from './i18n.js';
 import { generateSyncPassphrase, deriveSyncIdentity, isValidSyncPassphrase, pushSyncData, pullSyncData, deleteSyncData } from './sync.js';
 import { generateRecoveryPassphrase, isValidRecoveryPassphrase, setRecoveryData, recoverCardSecret, removeRecoveryData } from './recovery.js';
@@ -455,6 +456,13 @@ async function openEditor(id) {
     }
   }
 
+  // Approval-mode cards: the rotate button is hidden until rotation
+  // republishes grants (build step 2), and pairing hides these cards until it
+  // can create grants (build step 4). The access panel replaces them.
+  const isApproval = cardForName?.mode === 'approval';
+  document.getElementById('rotate-key-row').classList.toggle('hidden', isApproval);
+  document.getElementById('btn-access-requests').classList.toggle('hidden', !isApproval);
+
   // Fetch latest from relay ONLY if we have no cached fields yet.
   // This prevents overwriting local edits (e.g., addresses) with potentially stale relay data.
   const card = getCard(id);
@@ -759,11 +767,13 @@ document.getElementById('btn-new-card').addEventListener('click', async () => {
   await promptCreateCard(document.getElementById('btn-new-card'));
 });
 
-// Two-step create wizard (modal-create): card name → optional nsec identity.
-// Replaces the previous native prompt() calls — the browser-rendered "OK"
-// button could not be labelled per step and read as "finished" mid-flow.
+// Two-step create wizard (modal-create): card name → sharing mode → optional
+// nsec identity (link mode only). Replaces the previous native prompt() calls
+// — the browser-rendered "OK" button could not be labelled per step and read
+// as "finished" mid-flow.
 const createModal     = document.getElementById('modal-create');
 const createStepName  = document.getElementById('create-step-name');
+const createStepMode  = document.getElementById('create-step-mode');
 const createStepNsec  = document.getElementById('create-step-nsec');
 const createNameInput = document.getElementById('create-name-input');
 const createNsecInput = document.getElementById('create-nsec-input');
@@ -771,20 +781,20 @@ const createNsecError = document.getElementById('create-nsec-error');
 
 let createWizardResolve = null;
 
-/** Show one wizard step ('name' or 'nsec'); clears any inline error. */
+/** Show one wizard step ('name', 'mode' or 'nsec'); clears any inline error. */
 function setCreateWizardStep(step) {
-  const onName = step === 'name';
-  createStepName.classList.toggle('hidden', !onName);
-  createStepNsec.classList.toggle('hidden', onName);
+  createStepName.classList.toggle('hidden', step !== 'name');
+  createStepMode.classList.toggle('hidden', step !== 'mode');
+  createStepNsec.classList.toggle('hidden', step !== 'nsec');
   createNsecError.classList.add('hidden');
 }
 
 /**
  * Open the create-card wizard. Resolves with
- * { label: string, identityNsec: Uint8Array|null } once the user confirms,
- * or null if cancelled at any step. A pasted nsec is validated before the
- * promise resolves, so callers never see an invalid key.
- * @returns {Promise<{ label: string, identityNsec: Uint8Array|null }|null>}
+ * { label: string, identityNsec: Uint8Array|null, mode: 'link'|'approval' }
+ * once the user confirms, or null if cancelled at any step. A pasted nsec is
+ * validated before the promise resolves, so callers never see an invalid key.
+ * @returns {Promise<{ label: string, identityNsec: Uint8Array|null, mode: string }|null>}
  */
 function openCreateCardWizard() {
   return new Promise(resolve => {
@@ -853,8 +863,24 @@ document.addEventListener('keydown', e => {
 document.getElementById('btn-create-cancel').addEventListener('click', () => closeCreateCardWizard(null));
 
 document.getElementById('btn-create-next').addEventListener('click', () => {
+  setCreateWizardStep('mode');
+});
+
+document.getElementById('btn-create-mode-back').addEventListener('click', () => {
+  setCreateWizardStep('name');
+  createNameInput.focus();
+});
+
+document.getElementById('btn-create-mode-link').addEventListener('click', () => {
   setCreateWizardStep('nsec');
   createNsecInput.focus();
+});
+
+document.getElementById('btn-create-mode-approval').addEventListener('click', () => {
+  // Approval cards always get a fresh key pair — an imported personal nsec
+  // would link the card to the owner's real Nostr identity. The nsec step is
+  // skipped entirely for this mode.
+  closeCreateCardWizard({ label: createNameInput.value.trim(), identityNsec: null, mode: 'approval' });
 });
 
 document.getElementById('btn-create-back').addEventListener('click', () => {
@@ -863,7 +889,7 @@ document.getElementById('btn-create-back').addEventListener('click', () => {
 });
 
 document.getElementById('btn-create-skip').addEventListener('click', () => {
-  closeCreateCardWizard({ label: createNameInput.value.trim(), identityNsec: null });
+  closeCreateCardWizard({ label: createNameInput.value.trim(), identityNsec: null, mode: 'link' });
 });
 
 document.getElementById('btn-create-finish').addEventListener('click', () => {
@@ -878,7 +904,7 @@ document.getElementById('btn-create-finish').addEventListener('click', () => {
       return;
     }
   }
-  closeCreateCardWizard({ label: createNameInput.value.trim(), identityNsec });
+  closeCreateCardWizard({ label: createNameInput.value.trim(), identityNsec, mode: 'link' });
 });
 
 // Enter advances the current step; Escape cancels without creating anything
@@ -900,7 +926,7 @@ async function promptCreateCard(btn) {
   btn.disabled    = true;
   btn.textContent = t('status.creating');
   try {
-    await createCard(input.label || t('dialog.create.default'), null, input.identityNsec);
+    await createCard(input.label || t('dialog.create.default'), null, input.identityNsec, input.mode || 'link');
   } catch (err) {
     alert(t('alert.create.failed', { error: err.message }));
   } finally {
@@ -909,8 +935,13 @@ async function promptCreateCard(btn) {
   }
 }
 
-async function createCard(label, prefillFields = null, identityNsec = null) {
-  const { nsec, npub } = identityNsec
+async function createCard(label, prefillFields = null, identityNsec = null, mode = 'link') {
+  const approvalMode = mode === 'approval';
+  // Approval cards always get a fresh key pair — an imported personal nsec
+  // would link the card to the owner's real identity (docs/approval-sharing.md,
+  // "Card identity"). The wizard already skips the nsec step for this mode;
+  // this guard covers the other call paths (e.g. v1 backup import).
+  const { nsec, npub } = (identityNsec && !approvalMode)
     ? { nsec: identityNsec, npub: derivePublicKey(identityNsec) }
     : generateKeypair();
   const aesKey  = await generateKey();
@@ -921,9 +952,11 @@ async function createCard(label, prefillFields = null, identityNsec = null) {
   // Do NOT prefill FN with the card label — the label is a local-only
   // nickname, while FN is the contact's real full name (a separate thing
   // from First/Last name). The editor enforces FN via save validation.
+  // Approval cards carry &invite=1 in the vCard SOURCE field so the canonical
+  // URL opens the approval flow instead of the key-entry screen.
   const fields    = prefillFields
-    ? { ...prefillFields, sourceUrl: canonicalUrl(id, npub, relays) }
-    : { fn: '',           sourceUrl: canonicalUrl(id, npub, relays) };
+    ? { ...prefillFields, sourceUrl: canonicalUrl(id, npub, relays, approvalMode) }
+    : { fn: '',           sourceUrl: canonicalUrl(id, npub, relays, approvalMode) };
   const vcardText = buildVCard(fields);
   const blob      = await encryptVCard(vcardText, aesKey);
 
@@ -932,7 +965,17 @@ async function createCard(label, prefillFields = null, identityNsec = null) {
   const nsecHex = bytesToHex(nsec);
   const cards   = getCards();
   // nsec stored as hex — never in bech32; never logged
-  cards.push({ id, label, nsec: nsecHex, npub, key: keyFrag, relays });
+  const card = { id, label, nsec: nsecHex, npub, key: keyFrag, relays };
+  if (approvalMode) {
+    Object.assign(card, {
+      mode: 'approval',
+      keyVersion: 1,
+      approved: [],
+      revoked: [],
+      ignored: [],
+    });
+  }
+  cards.push(card);
   saveCards(cards);
 
   localStorage.setItem(STORAGE_KEYS.relayStatus(id), JSON.stringify(results));
@@ -991,7 +1034,7 @@ async function saveCard() {
       if (idx >= 0) { cards[idx].label = newCardName; saveCards(cards); card.label = newCardName; }
     }
 
-    fields.sourceUrl  = canonicalUrl(activeCardId, card.npub, card.relays);
+    fields.sourceUrl  = canonicalUrl(activeCardId, card.npub, card.relays, card.mode === 'approval');
     const vcardText   = buildVCard(fields);
     const blob        = await encryptVCard(vcardText, aesKey);
 
@@ -1122,6 +1165,10 @@ document.getElementById('btn-rotate-key').addEventListener('click', async () => 
   if (!activeCardId) return;
   const card = getCard(activeCardId);
   if (!card) return;
+  // Approval cards must not be rotated here — rotation has to republish a
+  // grant for every approved person (build step 2). The button is hidden in
+  // the editor; this guard covers stale UIs and programmatic clicks.
+  if (card.mode === 'approval') return;
 
   if (!(await openConfirmModal({
     title:        t('dialog.confirm.generic.title'),
@@ -1208,27 +1255,41 @@ function openShareModalForCard(card) {
 }
 
 function openShareModal(card) {
-  const shareUrl = buildShareUrl(card);
-  const dlUrl    = buildDownloadUrl(card);
+  const naddr  = naddrEncode(card.npub, card.id, card.relays);
+  // Single derivation point for share output — approval cards yield only the
+  // invite link, never the AES key (covered by tests/security-tests.js).
+  const output = approval.shareOutputForCard(card, location.origin, CARD_PATH, naddr);
+  const isApproval = output.mode === 'approval';
 
   document.getElementById('share-label').textContent = card.label;
-  document.getElementById('share-url').value         = shareUrl;
-  document.getElementById('dl-url').value            = dlUrl;
-  // Compact link: naddr + key with no web address — the web part is only a
-  // viewer, so the pair alone identifies the card. Pasting it under Contacts
-  // resolves it on this origin; it cannot be opened in a browser directly.
-  const naddrParam = new URL(shareUrl).searchParams.get('naddr');
-  const keyFrag    = shareUrl.split('#')[1] || '';
-  document.getElementById('share-compact').value = naddrParam && keyFrag ? `${naddrParam}#${keyFrag}` : '';
-  // Split-sharing fields: the base link (no #key) and the key on its own, for
-  // sending the two parts through different channels (e.g. email + Signal).
-  document.getElementById('share-url-base').value = shareUrl.split('#')[0];
-  document.getElementById('share-key').value      = keyFrag;
+  document.getElementById('share-url-label').textContent = isApproval
+    ? t('share.modal.invite.label')
+    : t('share.modal.url.label');
+  document.getElementById('share-url').value = output.url;
+  document.getElementById('share-warning-link').classList.toggle('hidden', isApproval);
+  document.getElementById('share-warning-approval').classList.toggle('hidden', !isApproval);
+  document.getElementById('share-approval-note').classList.toggle('hidden', !isApproval);
+  // Key-bearing outputs (compact, auto-download, split fields) exist only for
+  // link-mode cards — an approval card's share output must never contain the key.
+  document.getElementById('share-linkmode-fields').classList.toggle('hidden', isApproval);
+
+  if (!isApproval) {
+    document.getElementById('dl-url').value = buildDownloadUrl(card);
+    // Compact link: naddr + key with no web address — the web part is only a
+    // viewer, so the pair alone identifies the card. Pasting it under Contacts
+    // resolves it on this origin; it cannot be opened in a browser directly.
+    const keyFrag = card.key;
+    document.getElementById('share-compact').value = `${naddr}#${keyFrag}`;
+    // Split-sharing fields: the base link (no #key) and the key on its own, for
+    // sending the two parts through different channels (e.g. email + Signal).
+    document.getElementById('share-url-base').value = output.url.split('#')[0];
+    document.getElementById('share-key').value      = keyFrag;
+  }
   document.getElementById('modal-share').classList.remove('hidden');
 
   const qrContainer = document.getElementById('qr-container');
   qrContainer.innerHTML = '';
-  renderQR(qrContainer, shareUrl);
+  renderQR(qrContainer, output.url);
 }
 
 document.getElementById('btn-copy-url').addEventListener('click', async () => {
@@ -1288,6 +1349,257 @@ document.getElementById('btn-save-qr').addEventListener('click', () => {
 document.getElementById('modal-share').addEventListener('click', e => {
   if (e.target === e.currentTarget) e.currentTarget.classList.add('hidden');
 });
+
+// ---------------------------------------------------------------------------
+// Access requests (approval-mode cards) — docs/approval-sharing.md "Approve"
+// ---------------------------------------------------------------------------
+
+document.getElementById('btn-access-requests').addEventListener('click', () => openAccessModal());
+document.getElementById('btn-access-close').addEventListener('click', () => {
+  document.getElementById('modal-access').classList.add('hidden');
+});
+document.getElementById('modal-access').addEventListener('click', e => {
+  if (e.target === e.currentTarget) e.currentTarget.classList.add('hidden');
+});
+
+function setAccessStatus(msg, isError = false) {
+  const el = document.getElementById('access-status');
+  el.textContent = msg;
+  el.className = isError ? 'status-msg error' : 'status-msg';
+}
+
+/** Persist a mutation on the active card object; returns the updated card. */
+function mutateActiveCard(mutate) {
+  const cards = getCards();
+  const idx = cards.findIndex(c => c.id === activeCardId);
+  if (idx < 0) return null;
+  mutate(cards[idx]);
+  saveCards(cards);
+  return cards[idx];
+}
+
+async function openAccessModal() {
+  const card = getCard(activeCardId);
+  if (!card || card.mode !== 'approval') return;
+  document.getElementById('access-label').textContent = card.label;
+  document.getElementById('access-requests-list').innerHTML = '';
+  document.getElementById('access-approved-list').innerHTML = '';
+  document.getElementById('access-empty').classList.add('hidden');
+  setAccessStatus('');
+  document.getElementById('modal-access').classList.remove('hidden');
+
+  // The card code — the owner reads these words out so the requester can
+  // verify the card (protects the requester from a swapped invite link).
+  document.getElementById('access-card-code').textContent =
+    (await approval.verificationCode(card.npub)).join(' ');
+
+  renderApprovedList(card);
+  await refreshAccessRequests(card);
+}
+
+function renderApprovedList(card) {
+  const listEl = document.getElementById('access-approved-list');
+  listEl.innerHTML = '';
+  const approved = card.approved || [];
+  if (!approved.length) {
+    listEl.innerHTML = `<p class="muted">${htmlEscape(t('access.approved.empty'))}</p>`;
+    return;
+  }
+  for (const entry of approved) {
+    const row = document.createElement('div');
+    row.className = 'saved-link-row';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'saved-link-label';
+    nameEl.textContent = entry.name || '—'; // untrusted input — textContent only
+    const dateEl = document.createElement('span');
+    dateEl.className = 'saved-link-date';
+    dateEl.textContent = formatDate(entry.approvedAt);
+    row.appendChild(nameEl);
+    row.appendChild(dateEl);
+    listEl.appendChild(row);
+  }
+}
+
+async function refreshAccessRequests(card) {
+  const listEl = document.getElementById('access-requests-list');
+  listEl.innerHTML = '';
+  setAccessStatus(t('access.status.loading'));
+
+  let events = [];
+  try {
+    events = await fetchRequests(card.relays, card.npub, card.id);
+  } catch (err) {
+    reportError(err, 'app.access-fetch');
+  }
+
+  const nsecBytes = hexToBytes(card.nsec);
+  const known = new Set([
+    ...(card.approved || []).map(a => a.pub),
+    ...(card.revoked || []).map(r => r.pub),
+    ...(card.ignored || []),
+  ]);
+
+  let shown = 0;
+  for (const ev of events) {
+    if (known.has(ev.pubkey)) continue;
+    // The name is NIP-44 encrypted to the card — decrypt and sanitize.
+    // Undecryptable or empty names are dropped, not rendered.
+    const ck = approval.conversationKeyFor(nsecBytes, ev.pubkey);
+    const payload = approval.decryptPayload(ck, ev.content);
+    const name = approval.sanitizeRequestName(payload?.name);
+    if (!name) continue;
+    shown++;
+    listEl.appendChild(buildRequestRow(card, ev, name, ck));
+  }
+  document.getElementById('access-empty').classList.toggle('hidden', shown > 0);
+  setAccessStatus('');
+}
+
+/** One pending request: name, six word inputs, Approve (gated) and Ignore. */
+function buildRequestRow(card, ev, name, ck) {
+  const row = document.createElement('div');
+  row.className = 'card-panel';
+  row.style.cssText = 'margin-top:0.75rem;padding:0.75rem';
+
+  const nameEl = document.createElement('p');
+  nameEl.style.cssText = 'font-weight:600;margin:0 0 0.5rem';
+  nameEl.textContent = name; // untrusted — textContent only
+  row.appendChild(nameEl);
+
+  const label = document.createElement('p');
+  label.className = 'muted';
+  label.style.cssText = 'font-size:0.85rem;margin:0 0 0.25rem';
+  label.textContent = t('access.request.code.label');
+  row.appendChild(label);
+
+  const inputs = [];
+  const wordRow = document.createElement('div');
+  wordRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px';
+  for (let i = 0; i < 6; i++) {
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'dynamic-input';
+    input.style.cssText = 'width:7rem;font-family:monospace';
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.addEventListener('input', () => check());
+    inputs.push(input);
+    wordRow.appendChild(input);
+  }
+  row.appendChild(wordRow);
+
+  const actions = document.createElement('div');
+  actions.style.cssText = 'display:flex;gap:8px;margin-top:0.5rem;align-items:center;flex-wrap:wrap';
+
+  const approveBtn = document.createElement('button');
+  approveBtn.className = 'btn btn-primary btn-sm';
+  approveBtn.textContent = t('access.btn.approve');
+  approveBtn.disabled = true;
+
+  const ignoreBtn = document.createElement('button');
+  ignoreBtn.className = 'btn btn-ghost btn-sm';
+  ignoreBtn.textContent = t('access.btn.ignore');
+
+  const retryBtn = document.createElement('button');
+  retryBtn.className = 'btn btn-ghost btn-sm hidden';
+  retryBtn.textContent = t('access.btn.retry');
+
+  const statusEl = document.createElement('span');
+  statusEl.className = 'status-msg';
+
+  actions.appendChild(approveBtn);
+  actions.appendChild(ignoreBtn);
+  actions.appendChild(retryBtn);
+  actions.appendChild(statusEl);
+  row.appendChild(actions);
+
+  // Approve unlocks only when all six entered words match the requester's
+  // code — a shown code or a checkbox would get clicked through, and
+  // checking only some words lets an attacker grind a key matching those.
+  const check = async () => {
+    approveBtn.disabled = !(await approval.codeMatches(inputs.map(i => i.value), ev.pubkey));
+  };
+
+  const ui = { row, approveBtn, ignoreBtn, retryBtn, statusEl };
+  approveBtn.addEventListener('click', () => approveRequest(card, ev, name, ck, ui));
+  retryBtn.addEventListener('click', () => approveRequest(card, ev, name, ck, ui));
+  ignoreBtn.addEventListener('click', () => ignoreRequest(card, ev, row));
+
+  return row;
+}
+
+async function approveRequest(card, ev, name, ck, ui) {
+  ui.approveBtn.disabled = true;
+  ui.ignoreBtn.disabled = true;
+  ui.retryBtn.classList.add('hidden');
+  ui.statusEl.textContent = t('access.status.approving');
+  ui.statusEl.className = 'status-msg';
+
+  try {
+    const nsecBytes = hexToBytes(card.nsec);
+    const keyVersion = card.keyVersion || 1;
+
+    // Save locally first (owner intent), then publish grant + owner state.
+    // Idempotent on retry: an already-approved pubkey is not added twice.
+    const updated = mutateActiveCard(c => {
+      if (!(c.approved || []).some(a => a.pub === ev.pubkey)) {
+        c.approved = [...(c.approved || []), { pub: ev.pubkey, name, approvedAt: new Date().toISOString() }];
+      }
+    });
+    if (!updated) throw new Error('card not found');
+
+    const tag = await approval.grantTag(ck, card.id);
+    const grantContent = approval.encryptPayload(ck, {
+      v: approval.PAYLOAD_VERSION, cardId: card.id, key: card.key, keyVersion,
+    });
+    const grantResults = await publishGrant(card.relays, nsecBytes, tag, grantContent);
+
+    // Owner state — encrypted to the card's own key; the basis for recovery
+    // and two-device merge (build step 3).
+    const selfCk = approval.conversationKeyFor(nsecBytes, card.npub);
+    const stateContent = approval.encryptPayload(selfCk, {
+      v: approval.PAYLOAD_VERSION,
+      key: card.key,
+      keyVersion,
+      approved: updated.approved,
+      revoked: updated.revoked || [],
+    });
+    await publishOwnerState(card.relays, nsecBytes, card.id, stateContent);
+
+    if (!grantResults.some(r => r.ok)) {
+      // Never claim success when no relay accepted the grant — pending + retry.
+      ui.statusEl.textContent = t('access.status.grantPending');
+      ui.statusEl.className = 'status-msg error';
+      ui.retryBtn.classList.remove('hidden');
+      ui.ignoreBtn.disabled = false;
+      return;
+    }
+
+    ui.statusEl.textContent = t('access.status.approved');
+    ui.statusEl.className = 'status-msg success';
+    ui.row.remove();
+    renderApprovedList(getCard(activeCardId) || updated);
+    if (!document.getElementById('access-requests-list').children.length) {
+      document.getElementById('access-empty').classList.remove('hidden');
+    }
+  } catch (err) {
+    reportError(err, 'app.access-approve');
+    ui.statusEl.textContent = t('access.status.failed');
+    ui.statusEl.className = 'status-msg error';
+    ui.approveBtn.disabled = false;
+    ui.ignoreBtn.disabled = false;
+  }
+}
+
+function ignoreRequest(card, ev, row) {
+  mutateActiveCard(c => {
+    c.ignored = [...new Set([...(c.ignored || []), ev.pubkey])];
+  });
+  row.remove();
+  if (!document.getElementById('access-requests-list').children.length) {
+    document.getElementById('access-empty').classList.remove('hidden');
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Inline card viewer
@@ -2082,12 +2394,16 @@ async function removeConnection(id) {
   renderSavedLinks();
 }
 
-/** Render a compact list of the user's own cards with a "use this card" action */
+/** Render a compact list of the user's own cards with a "use this card" action.
+ *  Approval-mode cards are hidden: pairing sends the card key
+ *  (beginPairStart/confirmPairJoin), which would bypass approval — they stay
+ *  hidden until pairing can create a grant instead (build step 4). */
 function renderCardPicker(container, onPick) {
-  const cards = getCards();
+  const all   = getCards();
+  const cards = all.filter(c => c.mode !== 'approval');
   container.innerHTML = '';
   if (cards.length === 0) {
-    container.innerHTML = `<p class="muted">${htmlEscape(t('cards.empty'))}</p>`;
+    container.innerHTML = `<p class="muted">${htmlEscape(all.length ? t('pair.no.eligible') : t('cards.empty'))}</p>`;
     return;
   }
   for (const card of cards) {
@@ -2168,7 +2484,7 @@ async function ensureCardPublished(card) {
 
   try {
     const fields    = JSON.parse(cachedRaw);
-    fields.sourceUrl = canonicalUrl(card.id, card.npub, card.relays);
+    fields.sourceUrl = canonicalUrl(card.id, card.npub, card.relays, card.mode === 'approval');
     const aesKey    = await importCardKey(card.key);
     const nsecBytes = hexToBytes(card.nsec);
     const vcardText = buildVCard(fields);
@@ -2434,7 +2750,9 @@ function exportBackup() {
     if (cached) { try { fields[card.id] = JSON.parse(cached); } catch {} }
   }
   const backup = {
-    version:  3,
+    // Version 4 when a snapshot holds an approval card, so older deployments
+    // reject it instead of silently dropping the approval fields on restore.
+    version:  cards.some(c => c.mode === 'approval') ? 4 : 3,
     exported: new Date().toISOString(),
     cards,       // includes nsec (raw hex) — keep the file secure
     savedLinks,
@@ -2492,8 +2810,11 @@ async function importBackup(json, { navigate = true, fromSync = false } = {}) {
 
   let cardPayloads = [], linkPayloads = [], fieldsMap = {}, connectionPayloads = [];
 
-  if (json?.version === 3 && Array.isArray(json.cards)) {
+  if ((json?.version === 3 || json?.version === 4) && Array.isArray(json.cards)) {
     // v3 — NostCard native backup (adds connections)
+    // v4 — same, plus approval-mode fields on cards (mode, keyVersion,
+    //      approved, revoked, ignored); older deployments reject v4 rather
+    //      than dropping those fields.
     cardPayloads       = json.cards;
     linkPayloads       = Array.isArray(json.savedLinks) ? json.savedLinks : [];
     fieldsMap          = (json.fields && typeof json.fields === 'object') ? json.fields : {};
@@ -2571,6 +2892,11 @@ async function importBackup(json, { navigate = true, fromSync = false } = {}) {
         }
         if (validRelays.length > 0 && JSON.stringify(validRelays) !== JSON.stringify(cards[idx].relays)) { cards[idx].relays = validRelays; changed = true; }
         if (payload.label && payload.label !== cards[idx].label) { cards[idx].label = payload.label; changed = true; }
+        // Approval-mode fields: carry mode/keyVersion/access lists across
+        // restore and sync — unions with revoked winning, higher keyVersion
+        // wins the key (approval.mergeApprovalState).
+        const mergedApproval = approval.mergeApprovalState(cards[idx], payload);
+        if (mergedApproval) { Object.assign(cards[idx], mergedApproval); changed = true; }
         if (changed) {
           saveCards(cards);
           // Old share links may have relied on the previous key — drop any cached trust for them
@@ -2611,6 +2937,10 @@ async function importBackup(json, { navigate = true, fromSync = false } = {}) {
       // UI hint that a recovery passphrase protects this card — the relays
       // remain the source of truth (see recovery.js)
       ...(payload.recovery ? { recovery: true } : {}),
+      // Approval-mode fields (mode, keyVersion, approved, revoked, ignored) —
+      // without these a restored approval card would come back as a link card
+      // and the share dialog would hand out the key.
+      ...approval.approvalFieldsFromBackup(payload),
     });
     saveCards(cards);
     existingIds.add(payload.id);
@@ -2632,7 +2962,7 @@ async function importBackup(json, { navigate = true, fromSync = false } = {}) {
           const aesKey    = await importCardKey(payload.key);
           const nsecBytes = hexToBytes(payload.nsec);
           const fields    = { ...fieldsMap[payload.id] };
-          fields.sourceUrl = canonicalUrl(payload.id, npub, relayList);
+          fields.sourceUrl = canonicalUrl(payload.id, npub, relayList, payload.mode === 'approval');
           const vcardText = buildVCard(fields);
           const blob      = await encryptVCard(vcardText, aesKey);
           const results   = await publishCard(relayList, nsecBytes, payload.id, blob);
@@ -2718,7 +3048,7 @@ function buildSyncPayload() {
     const cached = localStorage.getItem(STORAGE_KEYS.fields(card.id));
     if (cached) { try { fields[card.id] = JSON.parse(cached); } catch {} }
   }
-  return { version: 3, exported: new Date().toISOString(), cards, savedLinks, connections, fields, deletedCards: getDeletedCards() };
+  return { version: getCards().some(c => c.mode === 'approval') ? 4 : 3, exported: new Date().toISOString(), cards, savedLinks, connections, fields, deletedCards: getDeletedCards() };
 }
 
 /** Merge incoming deletion tombstones and drop any local cards they cover (local only — relays were handled by the deleting device) */
@@ -3374,10 +3704,12 @@ function buildDownloadUrl(card) {
   return `${location.origin}${CARD_PATH}?naddr=${naddr}&dl=1#${card.key}`;
 }
 
-/** Canonical URL for vCard SOURCE field (no fragment, no key) */
-function canonicalUrl(cardId, npub, relays) {
+/** Canonical URL for vCard SOURCE field (no fragment, no key).
+ *  Approval cards carry &invite=1 so the URL opens the approval flow
+ *  instead of the two-part key-entry screen. */
+function canonicalUrl(cardId, npub, relays, invite = false) {
   const naddr = naddrEncode(npub, cardId, relays);
-  return `${location.origin}${CARD_PATH}?naddr=${naddr}`;
+  return `${location.origin}${CARD_PATH}?naddr=${naddr}${invite ? '&invite=1' : ''}`;
 }
 
 /** True if the stored key fragment decrypts the given encrypted blob */

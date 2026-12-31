@@ -107,6 +107,85 @@
       </div>
     </section>
 
+    <!-- Approval mode: personal device or public computer? (asked first) -->
+    <section id="screen-invite-device" class="screen hidden">
+      <div class="card-panel centered trust-gate">
+        <div class="trust-icon">✉️</div>
+        <h2 data-i18n="invite.device.heading">How are you opening this card?</h2>
+        <p class="muted" data-i18n="invite.device.body">This card is shared by approval — the owner approves each person before they can read it. Approval creates a private key that stays in this browser, so it needs a personal device.</p>
+        <div class="trust-choices">
+          <button id="btn-invite-personal" class="btn btn-trust-yes">
+            <span class="trust-choice-icon">✅</span>
+            <span class="trust-choice-label" data-i18n="invite.device.personal.label">My personal device</span>
+            <span class="trust-choice-hint" data-i18n="invite.device.personal.hint">Send an access request from this browser</span>
+          </button>
+          <button id="btn-invite-public" class="btn btn-trust-no">
+            <span class="trust-choice-icon">🏛️</span>
+            <span class="trust-choice-label" data-i18n="invite.device.public.label">Shared or public computer</span>
+            <span class="trust-choice-hint" data-i18n="invite.device.public.hint">Approval is not possible here</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Approval mode: public computer — nothing is created -->
+    <section id="screen-invite-public" class="screen hidden">
+      <div class="card-panel centered">
+        <div class="trust-icon">🏛️</div>
+        <h2 data-i18n="invite.public.heading">Approval needs a personal device</h2>
+        <p class="muted" data-i18n="invite.public.body">This card opens only after the owner approves your device, and approval requires a private key stored in this browser. On a shared or public computer we cannot create that key — nothing has been saved. Open this link on your own phone or computer instead.</p>
+      </div>
+    </section>
+
+    <!-- Approval mode: request form -->
+    <section id="screen-invite-name" class="screen hidden">
+      <div class="card-panel centered trust-gate">
+        <div class="trust-icon">✉️</div>
+        <h2 data-i18n="invite.name.heading">Ask for access</h2>
+        <p class="muted" data-i18n="invite.name.body">Choose a name the owner will recognize. It is encrypted — only the owner can read it.</p>
+        <input
+          id="invite-name-input"
+          type="text"
+          style="text-align:center;margin:12px 0 4px"
+          data-i18n-placeholder="invite.name.placeholder"
+          placeholder="Your name"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          maxlength="60"
+        />
+        <p id="invite-name-error" class="relay-error hidden" style="text-align:center"></p>
+        <button id="btn-invite-request" class="btn btn-primary btn-lg" style="margin-top:8px" data-i18n="invite.name.btn">Send request</button>
+      </div>
+    </section>
+
+    <!-- Approval mode: waiting for approval, with both verification codes -->
+    <section id="screen-invite-waiting" class="screen hidden">
+      <div class="card-panel centered">
+        <div class="trust-icon">⏳</div>
+        <h2 data-i18n="invite.waiting.heading">Waiting for approval</h2>
+        <p class="muted" data-i18n="invite.waiting.body">The owner must approve this device before the card can be read. Compare the codes below by phone or in person — not through the same channel that carried the link.</p>
+        <p id="invite-waiting-status" class="status-msg" style="text-align:center"></p>
+        <div style="margin-top:1rem;text-align:left">
+          <p class="muted" style="margin-bottom:0.25rem" data-i18n="invite.waiting.yourcode">Your code — read these six words to the owner:</p>
+          <p id="invite-code-requester" style="font-family:monospace;font-weight:600;word-break:break-word"></p>
+          <p class="muted" style="margin:1rem 0 0.25rem" data-i18n="invite.waiting.cardcode">Card code — check that the owner reads out these six words:</p>
+          <p id="invite-code-card" style="font-family:monospace;font-weight:600;word-break:break-word"></p>
+        </div>
+        <button id="btn-invite-check" class="btn btn-primary btn-lg" style="margin-top:1.25rem" data-i18n="invite.waiting.check">Check for approval</button>
+      </div>
+    </section>
+
+    <!-- Approval mode: access was removed -->
+    <section id="screen-invite-removed" class="screen hidden">
+      <div class="card-panel centered">
+        <div class="trust-icon">🚫</div>
+        <h2 data-i18n="invite.removed.heading">Access removed</h2>
+        <p class="muted" data-i18n="invite.removed.body">The owner has removed this device's access. You can send a new request with a fresh key.</p>
+        <button id="btn-invite-rerequest" class="btn btn-primary btn-lg" style="margin-top:1rem" data-i18n="invite.removed.btn">Send a new request</button>
+      </div>
+    </section>
+
     <!-- Contact card -->
     <section id="screen-card" class="screen hidden">
       <div class="card-panel contact-card">

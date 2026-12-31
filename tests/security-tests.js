@@ -112,6 +112,209 @@ async function testPublishResults() {
 }
 
 // ---------------------------------------------------------------------------
+// Approval sharing (docs/approval-sharing.md)
+// ---------------------------------------------------------------------------
+
+async function testApprovalCodes() {
+  const approval = await import('../public/approval.js');
+  const { generateSecretKey, getPublicKey } = await import('../public/vendor/nostr-tools.js');
+  const { BIP39_ENGLISH } = await import('../public/vendor/bip39-wordlist.js');
+
+  const pubA = getPublicKey(generateSecretKey());
+  const pubB = getPublicKey(generateSecretKey());
+
+  const codeA1 = await approval.verificationCode(pubA);
+  const codeA2 = await approval.verificationCode(pubA);
+  const codeB  = await approval.verificationCode(pubB);
+
+  check('code is stable for a key', codeA1.join(' ') === codeA2.join(' '));
+  check('code is 6 BIP39 words', codeA1.length === 6 && codeA1.every(w => BIP39_ENGLISH.includes(w)));
+  check('codes differ between keys', codeA1.join(' ') !== codeB.join(' '));
+  check('codeMatches accepts the right six words', await approval.codeMatches(codeA1, pubA));
+  check('codeMatches rejects a wrong word', !(await approval.codeMatches([...codeA1.slice(0, 5), codeB[5]], pubA)));
+  check('codeMatches rejects five of six words', !(await approval.codeMatches(codeA1.slice(0, 5), pubA)));
+}
+
+async function testGrantTag() {
+  const approval = await import('../public/approval.js');
+  const { generateSecretKey, getPublicKey } = await import('../public/vendor/nostr-tools.js');
+
+  const cardNsec = generateSecretKey();
+  const cardPub  = getPublicKey(cardNsec);
+  const annaNsec = generateSecretKey();
+  const annaPub  = getPublicKey(annaNsec);
+
+  const ckCard = approval.conversationKeyFor(cardNsec, annaPub);
+  const ckAnna = approval.conversationKeyFor(annaNsec, cardPub);
+  check('conversation key is symmetric', Buffer.from(ckCard).equals(Buffer.from(ckAnna)));
+
+  const tagCard = await approval.grantTag(ckCard, 'card123');
+  const tagAnna = await approval.grantTag(ckAnna, 'card123');
+  check('grant tag is identical both directions', tagCard === tagAnna);
+  check('grant tag is 32 hex chars', /^[0-9a-f]{32}$/.test(tagCard));
+  check('grant tag differs per card', tagCard !== await approval.grantTag(ckCard, 'card999'));
+
+  // The tag must not be computable from public values — a plain hash of
+  // public inputs would let relays match requests to grants.
+  const publicCombos = [
+    'nostcard-grant-v1card123',
+    'card123' + cardPub + annaPub,
+    cardPub + annaPub + 'card123',
+    'nostcard-grant-v1' + cardPub + 'card123',
+  ];
+  let leaked = false;
+  for (const combo of publicCombos) {
+    const hash = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(combo)))
+      .toString('hex').slice(0, 32);
+    if (hash === tagCard) { leaked = true; break; }
+  }
+  check('grant tag cannot be computed from public values', !leaked);
+}
+
+async function testGrantEncryption() {
+  const approval = await import('../public/approval.js');
+  const { generateSecretKey, getPublicKey } = await import('../public/vendor/nostr-tools.js');
+
+  const cardNsec = generateSecretKey();
+  const cardPub  = getPublicKey(cardNsec);
+  const annaNsec = generateSecretKey();
+  const annaPub  = getPublicKey(annaNsec);
+  const eveNsec  = generateSecretKey();
+  const evePub   = getPublicKey(eveNsec);
+
+  const ckCard = approval.conversationKeyFor(cardNsec, annaPub);
+  const ckAnna = approval.conversationKeyFor(annaNsec, cardPub);
+  const ckEve  = approval.conversationKeyFor(eveNsec, cardPub);
+
+  const grant = { v: 1, cardId: 'card123', key: 'AES-KAY-VALUE', keyVersion: 1 };
+  const content = approval.encryptPayload(ckCard, grant);
+
+  const decrypted = approval.decryptPayload(ckAnna, content);
+  check('grant decrypts with the intended recipient key',
+    decrypted && decrypted.cardId === 'card123' && decrypted.key === 'AES-KAY-VALUE');
+  check('grant does not decrypt with a third party key', approval.decryptPayload(ckEve, content) === null);
+  check('grant does not decrypt with the wrong conversation key',
+    approval.decryptPayload(approval.conversationKeyFor(cardNsec, evePub), content) === null);
+  check('oversized payload is refused before decryption',
+    approval.decryptPayload(ckAnna, 'x'.repeat(70_000)) === null);
+}
+
+async function testApprovalEventValidation() {
+  const approval = await import('../public/approval.js');
+  const { generateSecretKey, getPublicKey, finalizeEvent } = await import('../public/vendor/nostr-tools.js');
+
+  const cardNsec = generateSecretKey();
+  const cardPub  = getPublicKey(cardNsec);
+  const annaNsec = generateSecretKey();
+  const annaPub  = getPublicKey(annaNsec);
+  const nowSec   = Math.floor(Date.now() / 1000);
+
+  // --- Grant events (kind 36353) ---
+  const tag = 'a'.repeat(32);
+  const grantEv = finalizeEvent({
+    kind: 36353, created_at: nowSec, tags: [['d', tag]], content: 'payload',
+  }, cardNsec);
+  const wire = ev => JSON.parse(JSON.stringify(ev)); // strip the verify cache
+
+  check('valid grant event accepted',
+    approval.validateGrantEvent(wire(grantEv), { kind: 36353, cardPubkey: cardPub, grantTag: tag }));
+  check('grant with wrong author rejected',
+    !approval.validateGrantEvent(wire(finalizeEvent({ kind: 36353, created_at: nowSec, tags: [['d', tag]], content: 'x' }, annaNsec)),
+      { kind: 36353, cardPubkey: cardPub, grantTag: tag }));
+  check('grant with wrong d tag rejected',
+    !approval.validateGrantEvent(wire(grantEv), { kind: 36353, cardPubkey: cardPub, grantTag: 'b'.repeat(32) }));
+  check('grant with wrong kind rejected',
+    !approval.validateGrantEvent(wire(grantEv), { kind: 36354, cardPubkey: cardPub, grantTag: tag }));
+  check('grant with tampered content rejected (bad signature)',
+    !approval.validateGrantEvent(wire({ ...grantEv, content: 'evil' }), { kind: 36353, cardPubkey: cardPub, grantTag: tag }));
+  check('empty-content grant (revocation marker) still validates',
+    approval.validateGrantEvent(wire(finalizeEvent({ kind: 36353, created_at: nowSec, tags: [['d', tag]], content: '' }, cardNsec)),
+      { kind: 36353, cardPubkey: cardPub, grantTag: tag }));
+
+  // --- Request events (kind 36352) ---
+  const reqTags = [['d', 'card123'], ['p', cardPub], ['expiration', String(nowSec + 3600)]];
+  const reqEv = finalizeEvent({ kind: 36352, created_at: nowSec, tags: reqTags, content: 'payload' }, annaNsec);
+  const reqExpected = { kind: 36352, cardPubkey: cardPub, cardId: 'card123', nowSec };
+
+  check('valid request event accepted', approval.validateRequestEvent(wire(reqEv), reqExpected));
+  check('request with wrong p tag rejected',
+    !approval.validateRequestEvent(wire(finalizeEvent({ kind: 36352, created_at: nowSec, tags: [['d', 'card123'], ['p', annaPub]], content: 'x' }, annaNsec)), reqExpected));
+  check('request with wrong d tag rejected',
+    !approval.validateRequestEvent(wire(finalizeEvent({ kind: 36352, created_at: nowSec, tags: [['d', 'other'], ['p', cardPub]], content: 'x' }, annaNsec)), reqExpected));
+  check('expired request rejected',
+    !approval.validateRequestEvent(wire(finalizeEvent({ kind: 36352, created_at: nowSec, tags: [['d', 'card123'], ['p', cardPub], ['expiration', String(nowSec - 10)]], content: 'x' }, annaNsec)), reqExpected));
+  check('future-dated request rejected',
+    !approval.validateRequestEvent(wire(finalizeEvent({ kind: 36352, created_at: nowSec + 10000, tags: reqTags, content: 'x' }, annaNsec)), reqExpected));
+  check('request with tampered content rejected (bad signature)',
+    !approval.validateRequestEvent(wire({ ...reqEv, content: 'evil' }), reqExpected));
+}
+
+async function testApprovalBackupAndMerge() {
+  const approval = await import('../public/approval.js');
+  const { generateSecretKey, getPublicKey } = await import('../public/vendor/nostr-tools.js');
+
+  const pubA = getPublicKey(generateSecretKey());
+  const pubB = getPublicKey(generateSecretKey());
+
+  // Backup extraction keeps mode and the access lists, drops invalid entries
+  const payload = {
+    mode: 'approval', keyVersion: 3, key: 'k',
+    approved: [{ pub: pubA, name: 'Anna', approvedAt: '2026-01-01T00:00:00Z' }, { pub: 'not-hex', name: 'Eve' }],
+    revoked:  [{ pub: pubB, revokedAt: '2026-01-02T00:00:00Z' }],
+    ignored:  [pubA, 'junk'],
+  };
+  const fields = approval.approvalFieldsFromBackup(payload);
+  check('backup keeps mode and keyVersion', fields.mode === 'approval' && fields.keyVersion === 3);
+  check('backup keeps valid approved entries and drops invalid pubkeys',
+    fields.approved.length === 1 && fields.approved[0].pub === pubA && fields.approved[0].name === 'Anna');
+  check('backup keeps revoked and filters ignored', fields.revoked.length === 1 && fields.ignored.length === 1);
+  check('link-mode payload yields no approval fields',
+    Object.keys(approval.approvalFieldsFromBackup({ mode: undefined })).length === 0);
+
+  // Merge: revoked wins over approved, higher keyVersion wins the key
+  const local = {
+    mode: 'approval', keyVersion: 1, key: 'old-key',
+    approved: [{ pub: pubA, name: 'Anna', approvedAt: '2026-01-01T00:00:00Z' }],
+    revoked: [], ignored: [],
+  };
+  const incoming = {
+    mode: 'approval', keyVersion: 2, key: 'new-key',
+    approved: [{ pub: pubB, name: 'Bertil', approvedAt: '2026-01-03T00:00:00Z' }],
+    revoked: [{ pub: pubA, revokedAt: '2026-01-04T00:00:00Z' }],
+    ignored: [],
+  };
+  const merged = approval.mergeApprovalState(local, incoming);
+  check('merge: revoked key stays revoked (not re-approved)',
+    merged.revoked.some(r => r.pub === pubA) && !merged.approved.some(a => a.pub === pubA));
+  check('merge: unions keep the other approved entry',
+    merged.approved.some(a => a.pub === pubB));
+  check('merge: higher keyVersion wins and takes the key',
+    merged.keyVersion === 2 && merged.key === 'new-key');
+  check('merge: lower keyVersion does not replace the key',
+    (() => { const m = approval.mergeApprovalState({ ...local, keyVersion: 5, key: 'v5' }, incoming); return m.keyVersion === 5 && !('key' in m); })());
+  check('merge: link-mode cards are untouched',
+    approval.mergeApprovalState({ id: 'x' }, { id: 'x' }) === null);
+}
+
+async function testApprovalShareOutput() {
+  const approval = await import('../public/approval.js');
+
+  const approvalCard = { mode: 'approval', key: 'SECRET-AES-KEY', npub: 'ab'.repeat(32), id: 'card123', relays: [] };
+  const linkCard     = { key: 'SECRET-AES-KEY', npub: 'ab'.repeat(32), id: 'card123', relays: [] };
+  const naddr = 'naddr1qqexample';
+
+  const outApproval = approval.shareOutputForCard(approvalCard, 'https://nostcard.test', '/card', naddr);
+  check('approval share output is the invite link',
+    outApproval.mode === 'approval' && outApproval.url.includes('invite=1'));
+  check('approval share output never contains the AES key',
+    !outApproval.url.includes('SECRET-AES-KEY') && !outApproval.url.includes('#'));
+
+  const outLink = approval.shareOutputForCard(linkCard, 'https://nostcard.test', '/card', naddr);
+  check('link-mode share output still carries the key',
+    outLink.mode === 'link' && outLink.url.endsWith('#SECRET-AES-KEY'));
+}
+
+// ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
 
@@ -119,6 +322,12 @@ await testPassphraseValidation();
 await testSecureStorage();
 await testSignatureVerification();
 await testPublishResults();
+await testApprovalCodes();
+await testGrantTag();
+await testGrantEncryption();
+await testApprovalEventValidation();
+await testApprovalBackupAndMerge();
+await testApprovalShareOutput();
 
 const failed = results.filter(r => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} passed`);

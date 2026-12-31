@@ -70,6 +70,13 @@ export const STORAGE_KEYS = {
   theme: 'e2e:theme',
   /** attempt-counter buckets for the rate limiter — @param {string} bucket @returns {string} */
   rateLimit: (bucket) => `e2e:rl:${bucket}`,
+  /**
+   * Approval-mode recipient requests, keyed `<cardPubkey>:<cardId>` →
+   * { nsec, name, naddr, createdAt }. One fresh key pair per card, so a
+   * recipient cannot be linked across cards. Deliberately NOT governed by
+   * the 30-day trust TTL — the key must not expire with the trust flag.
+   */
+  requests: 'e2e:requests',
 };
 
 /**

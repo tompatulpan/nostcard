@@ -18,15 +18,25 @@
 
 import { fragmentToKey, decryptVCard } from './crypto.js';
 import { parseVCard, buildVCard } from './vcard.js';
-import { naddrDecode, fetchCard, isValidRelayUrl, CARD_KIND } from './nostr.js';
+import { naddrDecode, fetchCard, isValidRelayUrl, CARD_KIND, generateKeypair, derivePublicKey, publishRequest, fetchGrant } from './nostr.js';
+import * as approval from './approval.js';
 import { initI18n, t, setLang, getCurrentLang } from './i18n.js';
 import {
-  STORAGE_KEYS, htmlEscape, makeInitials, sameSharedCardUrl,
+  STORAGE_KEYS, htmlEscape, makeInitials, sameSharedCardUrl, readJson, writeJson,
+  bytesToHex, hexToBytes,
   getTrust, setTrust, contactFieldRow, appendContactRows, downloadVcf,
 } from './utils.js';
 
 /** Full card URL including the #key — captured before any address-bar scrub. */
 let cardFullUrl = null;
+
+/**
+ * True while rendering a card opened through the approval flow. The AES key
+ * came from a grant, never from the URL — so the link auto-save and the
+ * copy box (which exist to move a #key-bearing link into the app) are
+ * skipped: there is no key in the address bar to save or copy.
+ */
+let approvalSession = false;
 
 // The only storage keys a public visit can still write: the language and
 // theme choices (setLang / theme.js persist them). Captured before anything
@@ -73,6 +83,13 @@ async function init() {
   const params   = new URLSearchParams(location.search);
   const naddr    = params.get('naddr');
   const fragment = location.hash.slice(1); // strip leading '#'
+
+  // Approval mode: the invite link carries no key — it only lets someone ask
+  // for access. Must branch before the two-part key-entry screen, which a
+  // key-less link would otherwise open.
+  if (naddr && params.get('invite') === '1') {
+    return inviteFlow(naddr);
+  }
 
   // Two-part sharing: the recipient opened part 1 (base link, no #key) —
   // ask them to paste part 2 instead of dead-ending with a generic error.
@@ -236,6 +253,225 @@ function showKeyEntry(naddr) {
 }
 
 // ---------------------------------------------------------------------------
+// Approval mode — recipient flows (docs/approval-sharing.md)
+//
+// The invite link (?naddr=…&invite=1) carries no secret. Opening it either
+// starts a request (fresh key pair stored under e2e:requests, one per card)
+// or — when a request already exists on this device — fetches the grant and
+// reads the card. The AES key arrives inside the NIP-44 encrypted grant,
+// never in the address bar, saved links or the copy box.
+// ---------------------------------------------------------------------------
+
+/** Local request record for this card, or null. Keyed `<cardPubkey>:<cardId>`. */
+function getLocalRequest(cardPubkey, cardId) {
+  const all = readJson(STORAGE_KEYS.requests, {});
+  const rec = all[`${cardPubkey}:${cardId}`];
+  return rec && typeof rec.nsec === 'string' ? rec : null;
+}
+
+function saveLocalRequest(cardPubkey, cardId, record) {
+  const all = readJson(STORAGE_KEYS.requests, {});
+  all[`${cardPubkey}:${cardId}`] = record;
+  writeJson(STORAGE_KEYS.requests, all);
+}
+
+function deleteLocalRequest(cardPubkey, cardId) {
+  const all = readJson(STORAGE_KEYS.requests, {});
+  delete all[`${cardPubkey}:${cardId}`];
+  writeJson(STORAGE_KEYS.requests, all);
+}
+
+function showScreenOnly(id) {
+  for (const s of document.querySelectorAll('.screen')) s.classList.add('hidden');
+  document.getElementById(id).classList.remove('hidden');
+}
+
+/**
+ * Entry point for ?invite=1 links. Decodes and validates the card address,
+ * then either starts the request flow (no local key yet) or opens the card
+ * with the existing request's grant.
+ */
+async function inviteFlow(naddr) {
+  let decoded;
+  try {
+    decoded = naddrDecode(naddr);
+  } catch {
+    return showError(t('error.invalidLink.title'), t('error.invalidLink.malformedNaddr'));
+  }
+  if (decoded.kind !== CARD_KIND) {
+    return showError(t('error.invalidLink.title'), t('error.invalidLink.malformedNaddr'));
+  }
+  const { pubkey: cardPubkey, identifier: cardId } = decoded;
+  const relays = (decoded.relays || []).filter(isValidRelayUrl);
+  if (relays.length === 0) {
+    return showError(t('error.invalidLink.title'), t('error.invalidLink.noRelays'));
+  }
+
+  const ctx = { naddr, cardPubkey, cardId, relays };
+  const saved = getLocalRequest(cardPubkey, cardId);
+  if (!saved) return showInviteDeviceQuestion(ctx);
+  return openWithGrant(ctx, saved);
+}
+
+/** Step 1 of the request flow — asked before anything is created. */
+function showInviteDeviceQuestion(ctx) {
+  showScreenOnly('screen-invite-device');
+  document.getElementById('btn-invite-personal').onclick = () => showInviteNameForm(ctx);
+  document.getElementById('btn-invite-public').onclick = () => {
+    // Public computer: explain, and create nothing.
+    showScreenOnly('screen-invite-public');
+  };
+}
+
+/** Step 2 — name, then key pair, storage and the published request. */
+function showInviteNameForm(ctx) {
+  showScreenOnly('screen-invite-name');
+  const input = document.getElementById('invite-name-input');
+  const errEl = document.getElementById('invite-name-error');
+  const btn   = document.getElementById('btn-invite-request');
+  input.value = '';
+  errEl.classList.add('hidden');
+  input.focus();
+
+  const submit = async () => {
+    const name = approval.sanitizeRequestName(input.value);
+    if (!name) {
+      errEl.textContent = t('invite.name.error.empty');
+      errEl.classList.remove('hidden');
+      return;
+    }
+    btn.disabled = true;
+    try {
+      // Fresh key pair per card — one recipient cannot be linked across cards.
+      const { nsec, npub } = generateKeypair();
+      saveLocalRequest(ctx.cardPubkey, ctx.cardId, {
+        nsec: bytesToHex(nsec),
+        name,
+        naddr: ctx.naddr,
+        createdAt: new Date().toISOString(),
+      });
+
+      const ck = approval.conversationKeyFor(nsec, ctx.cardPubkey);
+      const content = approval.encryptPayload(ck, { v: approval.PAYLOAD_VERSION, name });
+      let publishOk = false;
+      try {
+        const results = await publishRequest(ctx.relays, nsec, ctx.cardId, ctx.cardPubkey, content);
+        publishOk = results.some(r => r.ok);
+      } catch { /* shown on the waiting screen */ }
+
+      showWaitingScreen(ctx, { nsec, npub, name, publishOk });
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  btn.onclick = submit;
+  input.onkeydown = e => { if (e.key === 'Enter') submit(); };
+}
+
+/** Step 3 — waiting screen with both verification codes. */
+async function showWaitingScreen(ctx, { nsec, npub, name, publishOk }) {
+  showScreenOnly('screen-invite-waiting');
+  const statusEl = document.getElementById('invite-waiting-status');
+  statusEl.textContent = publishOk ? t('invite.waiting.published') : t('invite.waiting.publishFailed');
+  statusEl.className = publishOk ? 'status-msg success' : 'status-msg error';
+
+  // Anna's code ( hers to read out) and the card code (the owner's to read out).
+  const [requesterCode, cardCode] = await Promise.all([
+    approval.verificationCode(npub),
+    approval.verificationCode(ctx.cardPubkey),
+  ]);
+  document.getElementById('invite-code-requester').textContent = requesterCode.join(' ');
+  document.getElementById('invite-code-card').textContent = cardCode.join(' ');
+
+  document.getElementById('btn-invite-check').onclick = () => {
+    const saved = getLocalRequest(ctx.cardPubkey, ctx.cardId);
+    if (saved) openWithGrant(ctx, saved);
+    else showInviteDeviceQuestion(ctx);
+  };
+}
+
+/**
+ * Open flow — fetch the grant on every visit so key rotations are picked up.
+ * No grant means still waiting; empty content means access was removed.
+ */
+async function openWithGrant(ctx, saved) {
+  showScreenOnly('screen-loading');
+  const nsec = hexToBytes(saved.nsec);
+  const ck = approval.conversationKeyFor(nsec, ctx.cardPubkey);
+  const tag = await approval.grantTag(ck, ctx.cardId);
+
+  let grant = null;
+  try {
+    grant = await fetchGrant(ctx.relays, ctx.cardPubkey, tag);
+  } catch { /* treated as "no grant yet" below */ }
+
+  if (!grant) {
+    // Still waiting — show the codes again so they can be compared.
+    return showWaitingScreen(ctx, {
+      nsec,
+      npub: derivePublicKey(nsec),
+      name: saved.name,
+      publishOk: true,
+    });
+  }
+
+  if (grant.content === '') {
+    // Access removed: drop the local key pair and offer a fresh request.
+    deleteLocalRequest(ctx.cardPubkey, ctx.cardId);
+    showScreenOnly('screen-invite-removed');
+    document.getElementById('btn-invite-rerequest').onclick = () => showInviteDeviceQuestion(ctx);
+    return;
+  }
+
+  const payload = approval.decryptPayload(ck, grant.content);
+  if (!payload || payload.cardId !== ctx.cardId || typeof payload.key !== 'string') {
+    return showError(t('invite.error.grant.title'), t('invite.error.grant.detail'), true);
+  }
+
+  let key;
+  try {
+    key = await fragmentToKey(payload.key);
+  } catch {
+    return showError(t('invite.error.grant.title'), t('invite.error.grant.detail'), true);
+  }
+
+  // Fetch and decrypt the card; on failure refetch both once (the owner may
+  // be mid-rotation) before giving up.
+  let vcardText = await fetchAndDecrypt(ctx, key);
+  if (vcardText === null) {
+    try {
+      grant = await fetchGrant(ctx.relays, ctx.cardPubkey, tag);
+      if (grant && grant.content !== '') {
+        const retryPayload = approval.decryptPayload(ck, grant.content);
+        if (retryPayload && retryPayload.cardId === ctx.cardId && typeof retryPayload.key === 'string') {
+          key = await fragmentToKey(retryPayload.key);
+          vcardText = await fetchAndDecrypt(ctx, key);
+        }
+      }
+    } catch { /* fall through to the error below */ }
+  }
+  if (vcardText === null) {
+    return showError(t('invite.error.rotating.title'), t('invite.error.rotating.detail'), true);
+  }
+
+  approvalSession = true;
+  const fields = parseVCard(vcardText);
+  renderCard(fields, vcardText, true, false, null);
+}
+
+/** Fetch the card event and decrypt it; null on any failure. */
+async function fetchAndDecrypt(ctx, key) {
+  try {
+    const event = await fetchCard(ctx.relays, ctx.cardPubkey, ctx.cardId);
+    if (!event) return null;
+    return await decryptVCard(event.content, key);
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Trust gate
 // ---------------------------------------------------------------------------
 
@@ -314,9 +550,11 @@ function renderCard(fields, vcardText, trusted, ownerPreview, relayTs) {
     doneBtn.classList.remove('btn-secondary');
   }
 
-  // Save link — trusted devices only; auto-save immediately; show as confirmed
+  // Save link — trusted devices only; auto-save immediately; show as confirmed.
+  // Skipped in approval sessions: the invite link holds no key, and the
+  // in-app contact viewer cannot open key-less links yet (build step 4).
   const saveLinkBtn = document.getElementById('btn-save-link');
-  if (trusted && !ownerPreview) {
+  if (trusted && !ownerPreview && !approvalSession) {
     saveLinkBtn.classList.remove('hidden');
     const SAVED_KEY = STORAGE_KEYS.savedLinks;
     const currentUrl = location.href; // includes #key fragment
@@ -342,8 +580,9 @@ function renderCard(fields, vcardText, trusted, ownerPreview, relayTs) {
   // Copyable full link — trusted devices only. The #key in the address bar is
   // awkward to select on mobile; this box hands the link to the installed app
   // (Contacts → paste) or lets it be re-shared. Public mode keeps it hidden,
-  // consistent with "nothing is saved on this device".
-  if (trusted) {
+  // consistent with "nothing is saved on this device". Approval sessions
+  // never show it: the URL holds no key and there is nothing to hand over.
+  if (trusted && !approvalSession) {
     const box = document.getElementById('copy-link-box');
     if (box) {
       box.classList.remove('hidden');

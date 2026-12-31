@@ -18,6 +18,7 @@
 // Self-hosted bundle (nostr-tools 2.23.9) — rebuild with `npm run build:vendor`
 import { generateSecretKey, getPublicKey, finalizeEvent, SimplePool, nip19, verifyEvent }
   from './vendor/nostr-tools.js';
+import { validateRequestEvent, validateGrantEvent, validateOwnerStateEvent } from './approval.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -72,6 +73,16 @@ export const PAIR_KIND = 30403;
  * recovery.js for the content format.
  */
 export const RECOVERY_KIND = 36351;
+
+/**
+ * Approval-sharing kinds (docs/approval-sharing.md). Addressable/replaceable
+ * like CARD_KIND: relays keep only the latest event per (pubkey, kind, d-tag).
+ * Chosen adjacent to CARD_KIND/RECOVERY_KIND; verify against the
+ * nostr-protocol registry of kinds before release.
+ */
+export const REQUEST_KIND = 36352;    // requester → card: ask for access
+export const GRANT_KIND = 36353;     // card → requester: the AES key, NIP-44 encrypted
+export const OWNER_STATE_KIND = 36354; // card → itself: key version + access lists
 
 /** Timeout for the first relay fetch attempt (ms) */
 const FETCH_TIMEOUT_MS = 10_000;
@@ -272,7 +283,10 @@ function isVerifiedEvent(event) {
  * recovery-event address (kind RECOVERY_KIND, same d-tag): cards published
  * before the kind switch still have a live 30402 event on the relays, and a
  * card with a recovery passphrase set has a live recovery event — deleting a
- * card must remove all of them.
+ * card must remove all of them. For approval-mode cards the owner-state
+ * event (kind OWNER_STATE_KIND, same d-tag) is covered too. Grant events
+ * cannot be addressed here — their d-tags are per-requester HMACs — but they
+ * are useless without the card event itself.
  *
  * @param {string[]}   relays  WebSocket relay URLs
  * @param {Uint8Array} nsec    Owner's private key (raw 32 bytes)
@@ -288,6 +302,7 @@ export async function deleteCard(relays, nsec, cardId) {
       ['a', `${CARD_KIND}:${npub}:${cardId}`],
       ['a', `${LEGACY_CARD_KIND}:${npub}:${cardId}`],
       ['a', `${RECOVERY_KIND}:${npub}:${cardId}`],
+      ['a', `${OWNER_STATE_KIND}:${npub}:${cardId}`],
     ],
     content:    'deleted',
   };
@@ -556,6 +571,213 @@ export async function deleteRecoveryEvent(relays, nsec, cardId) {
     content:    'deleted',
   }, nsec);
   return publishToRelays(relays, event);
+}
+
+// ---------------------------------------------------------------------------
+// Approval sharing (kinds 36352–36354) — see docs/approval-sharing.md.
+// Content is NIP-44 encrypted by the callers (approval.js); this layer only
+// signs, publishes, fetches and validates. All publishes report per-relay
+// acceptance via publishToRelays — revocation must never claim success when
+// nothing was published.
+// ---------------------------------------------------------------------------
+
+/** How long an access request stays valid (NIP-40 expiration, best effort). */
+const REQUEST_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/**
+ * Publish an access request (kind 36352), signed by the requester.
+ * Tags: d=cardId, p=cardPubkey, expiration=now+7 days (best effort — relays
+ * may ignore it). Content is the NIP-44 encrypted { v, name } payload.
+ *
+ * @param {string[]}   relays
+ * @param {Uint8Array} requesterNsec  Requester's private key (raw 32 bytes)
+ * @param {string}     cardId
+ * @param {string}     cardPubkey     Card owner's public key (hex)
+ * @param {string}     encryptedContent NIP-44 payload, requester → card
+ * @returns {Promise<Array<{relay: string, ok: boolean}>>}
+ */
+export async function publishRequest(relays, requesterNsec, cardId, cardPubkey, encryptedContent) {
+  const now = Math.floor(Date.now() / 1000);
+  const event = finalizeEvent({
+    kind:       REQUEST_KIND,
+    created_at: now,
+    tags:       [
+      ['d', cardId],
+      ['p', cardPubkey],
+      ['expiration', String(now + REQUEST_TTL_SECONDS)],
+    ],
+    content:    encryptedContent,
+  }, requesterNsec);
+
+  return publishToRelays(relays, event);
+}
+
+/**
+ * Fetch access requests for a card, newest first. Pages back with `until`
+ * so a flood of requests cannot hide a real one (bounded by maxPages).
+ * Every event is validated (signature, kind, d/p tags, expiration,
+ * future-dated) — expired and future-dated requests are dropped here.
+ *
+ * @param {string[]} relays
+ * @param {string}   cardPubkey  Card owner's public key (hex) — the p tag
+ * @param {string}   cardId
+ * @param {{ limit?: number, maxPages?: number, fallbackRelays?: string[] }} [opts]
+ * @returns {Promise<object[]>} validated raw events, newest first
+ */
+export async function fetchRequests(relays, cardPubkey, cardId, { limit = 50, maxPages = 4, fallbackRelays = DEFAULT_RELAYS } = {}) {
+  const query = async (list, maxWait) => {
+    const collected = new Map();
+    let until = null;
+    for (let page = 0; page < maxPages; page++) {
+      const filter = { kinds: [REQUEST_KIND], '#p': [cardPubkey], '#d': [cardId], limit };
+      if (until !== null) filter.until = until;
+      let events;
+      try {
+        events = await sharedPool.querySync(list, filter, { maxWait });
+      } catch {
+        break;
+      }
+      if (!events.length) break;
+      for (const ev of events) collected.set(ev.id, ev);
+      if (events.length < limit) break;
+      until = Math.min(...events.map(e => e.created_at)) - 1;
+    }
+    return [...collected.values()];
+  };
+
+  let events = await query(relays, FETCH_TIMEOUT_MS);
+  if (!events.length) {
+    const retryRelays = [...relays];
+    for (const relay of (fallbackRelays || [])) {
+      if (!retryRelays.includes(relay) && isValidRelayUrl(relay)) retryRelays.push(relay);
+    }
+    events = await query(retryRelays, FETCH_RETRY_TIMEOUT_MS);
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  return events
+    .filter(ev => validateRequestEvent(ev, { kind: REQUEST_KIND, cardPubkey, cardId, nowSec }))
+    .sort((a, b) => b.created_at - a.created_at);
+}
+
+/**
+ * Publish a grant (kind 36353), signed by the card. The d-tag is the
+ * per-requester grant tag computed in approval.js — not the cardId — so
+ * relays cannot match grants to requests. Replaceable: re-publishing the
+ * same d-tag replaces the previous grant (used by key rotation).
+ *
+ * @param {string[]}   relays
+ * @param {Uint8Array} cardNsec   Card owner's private key (raw 32 bytes)
+ * @param {string}     grantTagValue d-tag from approval.grantTag()
+ * @param {string}     encryptedContent NIP-44 payload, card → requester
+ * @returns {Promise<Array<{relay: string, ok: boolean}>>}
+ */
+export async function publishGrant(relays, cardNsec, grantTagValue, encryptedContent) {
+  const event = finalizeEvent({
+    kind:       GRANT_KIND,
+    created_at: Math.floor(Date.now() / 1000),
+    tags:       [['d', grantTagValue]],
+    content:    encryptedContent,
+  }, cardNsec);
+
+  return publishToRelays(relays, event);
+}
+
+/**
+ * Fetch the latest grant for a requester. Returns null when no grant
+ * exists (still waiting); an empty-string content is the revocation
+ * marker and is returned as-is for the caller to interpret.
+ *
+ * @param {string[]} relays
+ * @param {string}   cardPubkey    Card owner's public key (hex)
+ * @param {string}   grantTagValue d-tag from approval.grantTag()
+ * @param {{ fallbackRelays?: string[] }} [opts]
+ * @returns {Promise<{content: string, created_at: number}|null>}
+ */
+export async function fetchGrant(relays, cardPubkey, grantTagValue, { fallbackRelays = DEFAULT_RELAYS } = {}) {
+  const attempt = async (list, timeoutMs) => {
+    const event = await Promise.race([
+      sharedPool.get(list, {
+        kinds:   [GRANT_KIND],
+        authors: [cardPubkey],
+        '#d':    [grantTagValue],
+      }),
+      new Promise(resolve => setTimeout(() => resolve(null), timeoutMs)),
+    ]);
+    if (!event) return null;
+    if (!validateGrantEvent(event, { kind: GRANT_KIND, cardPubkey, grantTag: grantTagValue })) {
+      console.warn('Grant event verification failed - possible tampering');
+      return null;
+    }
+    return { content: event.content, created_at: event.created_at };
+  };
+
+  const first = await attempt(relays, FETCH_TIMEOUT_MS);
+  if (first) return first;
+
+  const retryRelays = [...relays];
+  for (const relay of (fallbackRelays || [])) {
+    if (!retryRelays.includes(relay) && isValidRelayUrl(relay)) retryRelays.push(relay);
+  }
+  return attempt(retryRelays, FETCH_RETRY_TIMEOUT_MS);
+}
+
+/**
+ * Publish the owner state (kind 36354), signed by the card, d-tag = cardId.
+ * Content is the NIP-44 encrypted { v, key, keyVersion, approved, revoked }
+ * payload, encrypted to the card's own key. Replaceable like the card event.
+ *
+ * @param {string[]}   relays
+ * @param {Uint8Array} cardNsec
+ * @param {string}     cardId
+ * @param {string}     encryptedContent NIP-44 payload, card → itself
+ * @returns {Promise<Array<{relay: string, ok: boolean}>>}
+ */
+export async function publishOwnerState(relays, cardNsec, cardId, encryptedContent) {
+  const event = finalizeEvent({
+    kind:       OWNER_STATE_KIND,
+    created_at: Math.floor(Date.now() / 1000),
+    tags:       [['d', cardId]],
+    content:    encryptedContent,
+  }, cardNsec);
+
+  return publishToRelays(relays, event);
+}
+
+/**
+ * Fetch the latest owner state for a card.
+ * @param {string[]} relays
+ * @param {string}   cardPubkey Card owner's public key (hex)
+ * @param {string}   cardId
+ * @param {{ fallbackRelays?: string[] }} [opts]
+ * @returns {Promise<{content: string, created_at: number}|null>}
+ */
+export async function fetchOwnerState(relays, cardPubkey, cardId, { fallbackRelays = DEFAULT_RELAYS } = {}) {
+  const attempt = async (list, timeoutMs) => {
+    const event = await Promise.race([
+      sharedPool.get(list, {
+        kinds:   [OWNER_STATE_KIND],
+        authors: [cardPubkey],
+        '#d':    [cardId],
+      }),
+      new Promise(resolve => setTimeout(() => resolve(null), timeoutMs)),
+    ]);
+    if (!event) return null;
+    if (!validateOwnerStateEvent(event, { kind: OWNER_STATE_KIND, cardPubkey, cardId })) {
+      console.warn('Owner state event verification failed - possible tampering');
+      return null;
+    }
+    return { content: event.content, created_at: event.created_at };
+  };
+
+  const first = await attempt(relays, FETCH_TIMEOUT_MS);
+  if (first) return first;
+
+  const retryRelays = [...relays];
+  for (const relay of (fallbackRelays || [])) {
+    if (!retryRelays.includes(relay) && isValidRelayUrl(relay)) retryRelays.push(relay);
+  }
+  return attempt(retryRelays, FETCH_RETRY_TIMEOUT_MS);
 }
 
 // ---------------------------------------------------------------------------

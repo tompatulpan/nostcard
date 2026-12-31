@@ -15,7 +15,7 @@
     "dev": "npx --yes serve public -l 8123 --no-clipboard",
     "build:vendor": "esbuild vendor-entry.js --bundle --format=esm --minify --outfile=public/vendor/nostr-tools.js",
     "deploy": "wrangler pages deploy public --project-name nostcard",
-    "test": "node tests/security-tests.js && node tools/smoke-utils.mjs && node tools/smoke-sync.mjs"
+    "test": "node tests/security-tests.js && node tools/smoke-utils.mjs && node tools/smoke-sync.mjs && node tools/smoke-approval.mjs"
   },
   "license": "MIT",
   "notes": [
