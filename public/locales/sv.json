@@ -3,9 +3,11 @@
   "page.title.card": "Kontaktkort",
   "page.title.card.loaded": "{{fn}} - kontaktkort — NostCard",
   "page.title.proof": "Integritetsbevis — NostCard",
+
   "header.logo.index": "🔐 NostCard",
   "header.logo.card": "🔐 Krypterat kontaktkort",
   "header.logo.proof": "🔍 Integritetsbevis",
+
   "btn.copy": "Kopiera",
   "btn.copied": "Kopierat!",
   "btn.close": "Stäng",
@@ -21,6 +23,7 @@
   "btn.save.qr": "Spara QR som PNG",
   "btn.next": "Nästa",
   "btn.back": "Tillbaka",
+
   "setup.heading": "Skapa ditt krypterade kontaktkort",
   "setup.body": "Dina kontaktuppgifter krypteras i webbläsaren innan de publiceras till Nostr-reläer. Ingen server kan någonsin läsa innehållet — bara de du delar länken med.",
   "setup.btn.create": "Skapa mitt kort",
@@ -28,6 +31,7 @@
   "setup.restore.prompt": "Har du redan en säkerhetskopia från en annan enhet?",
   "setup.btn.restore": "Återställ säkerhetskopia",
   "setup.btn.paste": "Klistra in säkerhetskopia",
+
   "cards.heading": "Mina kort",
   "cards.btn.backup": "💾 Säkerhetskopiera",
   "cards.btn.backup.title": "Exportera en säkerhetskopia av alla dina kort och sparade länkar",
@@ -48,6 +52,7 @@
   "cards.row.btn.edit": "Redigera",
   "cards.row.btn.share": "Dela",
   "cards.row.btn.rename.title": "Byt namn",
+
   "saved.heading": "Mina sparade kontakter",
   "saved.empty": "Inga kontakter ännu. Öppna en kortlänk och välj \"Min personliga enhet\", eller tryck på \"+ Anslut\" för att para ihop dig med någon personligen.",
   "contacts.paste.placeholder": "Klistra in en fullständig länk, en kompakt länk (naddr#nyckel) eller del 1 av en delning i två delar…",
@@ -56,9 +61,11 @@
   "contacts.paste.toggle": "Lägg till en kontakt genom att klistra in en länk…",
   "contacts.paste.key.body": "Den här länken är del 1 av en delning i två delar — den hittar kortet men kan inte läsa det. Klistra in del 2 (nyckeln) nedan och tryck på Lägg till kontakt.",
   "contacts.share.error": "Det delade innehållet innehöll ingen giltig kortlänk — den måste inkludera #nyckel-delen.",
+
   "adv.btn.open": "⚙️ Avancerat",
   "adv.btn.open.title": "Synkronisera, säkerhetskopiera, återställ och andra avancerade alternativ",
   "adv.modal.heading": "Avancerat",
+
   "editor.heading": "Mina kontaktuppgifter",
   "editor.cardname.label": "Kortnamn",
   "editor.cardname.placeholder": "Arbete, Personligt, Minimalt…",
@@ -93,6 +100,7 @@
   "editor.btn.save": "Spara och publicera",
   "editor.btn.delete": "Ta bort kort",
   "editor.btn.delete.title": "Ta bort det här kortet permanent",
+
   "field.type.cell": "Mobil",
   "field.type.work": "Arbete",
   "field.type.home": "Hem",
@@ -123,12 +131,14 @@
   "field.adr.region": "Stat / Region",
   "field.adr.postcode": "Postnummer",
   "field.adr.country": "Land",
+
   "relay.heading": "Reläer",
   "relay.input.placeholder": "wss://ditt-relä.exempel.se",
   "relay.btn.add": "Lägg till relä",
   "relay.error.invalid": "Relä-URL måste börja med wss://",
   "relay.error.duplicate": "Det här reläet finns redan i listan.",
   "relay.error.minimum": "Ett kort måste ha minst ett relä.",
+
   "share.heading": "Dela",
   "share.body": "Dela länken nedan med alla som ska se det här kortet. Dekrypteringsnyckeln finns i <code>#fragmentet</code> — den når aldrig någon server.",
   "share.btn.open": "Dela det här kortet",
@@ -147,10 +157,12 @@
   "share.split.note": "Baslänken är inte hemlig — reläerna ser kortadressen ändå. Skicka den via e-post eller chatt, och skicka nyckeln via en annan, end-to-end-krypterad kanal (t.ex. Signal). När mottagaren öppnar baslänken frågar sidan efter nyckeln — kortet öppnas först när båda delarna kombineras.",
   "share.split.base.label": "Del 1 — baslänk (inte hemlig):",
   "share.split.key.label": "Del 2 — dekrypteringsnyckel (hemlig — hantera som ett lösenord):",
+
   "restore.modal.heading": "Återställ säkerhetskopia",
   "restore.modal.body": "Klistra in innehållet i en säkerhetskopifil (JSON). Både v2 (NostCard) och v1 (äldre) format accepteras.",
   "restore.modal.placeholder": "{\"version\":2,\"cards\":[...]}",
   "restore.modal.btn.confirm": "Återställ",
+
   "sync.modal.heading": "Synkronisera mellan enheter",
   "sync.modal.body": "En lösenfras genererar en nyckel som används för att publicera en krypterad ögonblicksbild av dina kort till dina reläer. Ange samma lösenfras på en annan enhet/webbläsare för att hämta den — inget konto behövs.",
   "sync.btn.generate": "Generera ny lösenfras",
@@ -172,6 +184,7 @@
   "sync.status.pushed.partial": "Skickad till endast vissa reläer",
   "sync.status.pulled": "Hämtad och sammanfogad ✓",
   "sync.status.nothingFound": "Ingen synkad data hittades för denna lösenfras än.",
+
   "status.creating": "Skapar…",
   "status.deleting": "Raderar…",
   "status.publishing": "Publicerar…",
@@ -192,6 +205,7 @@
   "status.rotate.failed": "Nyckelrotering misslyckades: {{error}}",
   "status.fn.required": "Fullständigt namn krävs.",
   "status.rotate.no.fields": "Inga cachade fält — spara kortet först innan du roterar nyckeln.",
+
   "create.wizard.name.heading": "Skapa ett kort",
   "create.wizard.name.body": "Ge ditt kort ett namn (t.ex. Arbete, Personligt, Minimalt).",
   "create.wizard.nsec.heading": "Nostr-identitet — valfritt",
@@ -207,6 +221,7 @@
   "dialog.v1import.confirm": "Det här är en äldre säkerhetskopia (v1). Vi importerar dina kontaktdata och genererar nya Nostr-identiteter.\n\nObs: gamla delningslänkar (med ?id=...&tok=...) fungerar INTE med den nya appen.",
   "dialog.sync.delete.confirm": "Radera den synkade ögonblicksbilden från reläer?\n\nDetta är bästa möjliga försök — vissa reläer kan fortsätta servera den. Dina lokala kort påverkas inte.",
   "dialog.sync.rotate.confirm": "Byt synk-lösenfras?\n\nDetta skriver över den gamla synkade ögonblicksbilden på reläerna med en tom, begär radering och glömmer synk-identiteten på denna enhet. Radering är bästa möjliga försök: ett relä som behållit en äldre kopia kan fortfarande servera den till den som har den gamla lösenfrasen. Om den gamla lösenfrasen kan ha läckt, byt även dina kortnycklar. Dina lokala kort påverkas inte.",
+
   "alert.create.failed": "Det gick inte att skapa kortet: {{error}}",
   "alert.import.v1": "Importerade {{n}} kort. Dela nya länkar från redigeraren.",
   "alert.restore.done": "Återställning klar: {{added}} kort tillagda, {{skipped}} överhoppade (redan befintliga), {{failed}} misslyckades{{links}}.",
@@ -220,6 +235,7 @@
   "alert.sync.deleted": "Synkad ögonblicksbild raderad från reläer.",
   "alert.sync.rotate.partial": "Kunde inte skriva över den gamla ögonblicksbilden på något relä. Den kan fortfarande vara läsbar med den gamla lösenfrasen — om den läckt, byt dina kortnycklar. Lösenfrasen behölls på enheten så att du kan försöka igen.",
   "alert.delete.partial": "Raderingsbegäran har skickats, men {{relays}} svarar fortfarande med kortet. De reläerna kan vara långsamma med att tillämpa eller inte följa raderingsbegäranden (NIP-09) — den krypterade datan kan ligga kvar där.",
+
   "cv.loading": "Dekrypterar kontakt…",
   "cv.live.hint": "✨ Det här är ett levande kort — visar alltid ägarens senaste uppgifter.",
   "cv.trust.heading.inline": "Innan vi visar den här kontakten…",
@@ -253,6 +269,7 @@
   "cv.kill.timeout": "Sessionen tog timeout och rensades automatiskt.",
   "cv.kill.detail": "Kontaktuppgifterna och dekrypteringsnyckeln har tagits bort från den här webbläsarsessionen. Du kan stänga den här fliken.",
   "cv.contact.fallback": "Kontakt",
+
   "dl.heading": "Kontaktnedladdning startad",
   "dl.body": "Öppna den nedladdade .vcf-filen för att lägga till {{fn}} i din kontaktapp.",
   "dl.save.prompt": "Spara det här kortet för snabb åtkomst senare?",
@@ -266,6 +283,7 @@
   "dl.confirm.heading": "Ladda ner kontakt?",
   "dl.confirm.body": "Detta sparar {{fn}} som en kontaktfil (.vcf) på den här enheten. Undvik att ladda ner på delade eller offentliga datorer.",
   "dl.confirm.btn": "⬇️ Ladda ner kontakt",
+
   "error.invalidLink.title": "Ogiltig länk",
   "error.invalidLink.missingParams": "Den här länken saknar obligatoriska parametrar. Se till att du kopierade hela URL:en inklusive #fragmentet.",
   "error.invalidLink.malformedNaddr": "Den här länken innehåller en felaktig kortadress. Den kan ha blivit avbruten.",
@@ -279,6 +297,7 @@
   "error.retry.btn": "Försök igen",
   "error.decrypt.title": "Dekryptering misslyckades",
   "error.decrypt.detail": "Det gick inte att dekryptera det här kortet. Länken kan vara skadad.",
+
   "keyentry.heading": "Sista steget — ange nyckeln",
   "keyentry.body": "Det här kortet har delats i två delar för extra säkerhet. Länken du öppnade (del 1) hittar kortet men kan inte läsa det. Del 2 är en kort kod som skickades till dig i ett separat meddelande — klistra in den nedan för att öppna kortet.",
   "keyentry.placeholder": "Klistra in koden från det andra meddelandet",
@@ -286,6 +305,7 @@
   "keyentry.hint": "Koden stannar i sidans adress — den skickas aldrig till någon server.",
   "keyentry.error.empty": "Klistra in koden du fick i det andra meddelandet.",
   "keyentry.error.invalid": "Koden är inte giltig. Kopiera hela koden från det andra meddelandet och försök igen.",
+
   "proof.error.empty": "Klistra in en delningslänk först.",
   "proof.error.invalidUrl": "Ogiltig URL. Klistra in hela delningslänken (börjar med https://).",
   "proof.error.schemeOnly": "Endast https:// och http:// URL:er accepteras.",
@@ -294,6 +314,7 @@
   "proof.key.placeholder": "Nyckel (del 2) — lämna tom om länken ovan redan innehåller den",
   "proof.error.badNaddr": "Det gick inte att avkoda kortadressen (naddr). Delningslänken kan vara skadad.",
   "proof.error.badKey": "Det gick inte att avkoda krypteringsnyckeln. Delen efter # kan vara skadad.",
+
   "proof.intro.heading": "Vad lagrar reläet egentligen?",
   "proof.intro.body": "Klistra in en delningslänk nedan så visar det här verktyget dig, steg för steg, exakt vad som är synligt på det offentliga Nostr-reläet kontra vad bara länkinnehavaren kan läsa.",
   "proof.intro.step1.title": "Steg 1 — Relä",
@@ -304,6 +325,7 @@
   "proof.intro.step3.desc": "Efter borttagning, bekräfta att reläet inte längre returnerar några data",
   "proof.url.label": "Dela URL",
   "proof.btn.run": "Kör demo",
+
   "proof.step1.heading": "Vad reläet ser",
   "proof.step1.desc": "Hämtat direkt från Nostr-reläet. Visar vilka metadata som är i klartext och vad som är låst i den krypterade blobben.",
   "proof.step1.notFound.title": "Kortet hittades inte på reläet.",
@@ -315,12 +337,14 @@
   "proof.step1.label.plaintext": "Klartextmetadata som reläet kan läsa:",
   "proof.step1.label.blob": "Krypterad kontaktdata (blobben):",
   "proof.step1.caption": "Reläet ser metadata ovan i klartext, men kontaktuppgifterna är låsta inuti den krypterade blobben — oläsbara utan <code>#nyckeln</code> i din länk.",
+
   "proof.step2.heading": "Vad nyckeln låser upp",
   "proof.step2.desc": "Dekrypterat i webbläsaren med <code>#nyckel</code>-fragmentet i din länk.",
   "proof.step2.decrypt.failed.title": "Dekryptering misslyckades.",
   "proof.step2.decrypt.failed.detail": "Nyckeln i URL:en matchar inte det här kortet. Utan rätt nyckel är datan helt oläsbar.",
   "proof.step2.no.fields": "Kortet har inga fält ännu — spara några kontaktuppgifter först.",
   "proof.step2.caption": "Bara någon med den fullständiga delningslänken (inklusive delen efter #) kan se det här.",
+
   "proof.step3.heading": "Borttagningskontroll",
   "proof.step3.intro1": "Ta bort kortet från",
   "proof.step3.intro.link": "Mina kort",
@@ -334,10 +358,12 @@
   "proof.step3.removed.detail": "Reläet returnerade ingenting. Dina kontaktdata är inte längre tillgängliga via den här länken.",
   "proof.caveat.heading": "Ärlig brasklapp om borttagning",
   "proof.caveat.body": "Borttagning på Nostr är ett bästa-försök. En NIP-09-borttagningshändelse skickas och de flesta välbehöriga reläer följer den. Men ett arkiverat eller icke-kompatibelt relä kan fortfarande ha en kopia. Det här är en egenskap hos alla offentliga Nostr-reläer, inte specifikt för den här appen.",
+
   "connections.btn.new": "+ Anslut",
   "connections.notYetFetched": "Hämtar…",
   "contacts.badge.paired": "🤝 Ihopparad",
   "contacts.badge.paired.title": "Ni parade ihop er personligen — ni har varandras kort",
+
   "pair.start.heading": "Anslut med någon",
   "pair.start.pick.body": "Välj vilket kort som ska delas när de skannar denna kod.",
   "pair.start.active.body": "Be den andra personen skanna denna QR-kod eller öppna länken — på sin egen telefon, personligen.",
@@ -348,6 +374,7 @@
   "pair.countdown": "⏱ Koden går ut om {{m}}:{{ss}}",
   "pair.expired": "Denna kod har gått ut. Skapa en ny.",
   "pair.btn.regenerate": "Skapa ny kod",
+
   "pair.join.heading": "Anslut",
   "pair.join.loading": "Letar efter parningskoden…",
   "pair.join.found": "Du ansluter med \"{{label}}\".",
@@ -359,12 +386,14 @@
   "pair.join.error.title": "Ogiltig eller utgången kod",
   "pair.join.error.detail": "Denna parningskod hittades inte eller har gått ut. Be om en ny QR-kod.",
   "pair.join.error.badCode": "Denna parningslänk verkar felaktig.",
+
   "dialog.confirm.generic.title": "Är du säker?",
   "dialog.contact.remove.title": "Ta bort kontakten?",
   "dialog.contact.remove.body": "Är du helt säker på att du vill ta bort denna kontakt från den här enheten? Du kan lägga till den igen om du fortfarande har delningslänken.",
   "dialog.connection.remove.confirm": "Ta bort denna kontakt?\n\nDetta tar bara bort den från din enhet — det meddelar inte den andra personen.",
   "dialog.pair.accept.confirm": "\"{{label}}\" svarade på din parningskod.\n\nÄr detta personen framför dig? Acceptera bara om ni parar ihop er personligen just nu.",
   "alert.connections.imported": ", {{n}} kontakt{{s}} importerad{{s}}",
+
   "help.btn.open": "? Hjälp",
   "help.btn.open.title": "Så använder du appen",
   "theme.btn.toggle.title": "Växla mellan ljust och mörkt tema",
@@ -406,6 +435,8 @@
   "help.backup.heading": "Säkerhetskopiering och synk",
   "help.backup.1": "**Säkerhetskopiera** exporterar en JSON-fil med allt, inklusive dina privata nycklar. Vem som helst med den filen kan styra dina kort — förvara den säkert.",
   "help.backup.2": "**Synk** publicerar en krypterad ögonblicksbild av dina kort till dina reläer med hjälp av en genererad lösenfras. Ange samma lösenfras på en annan enhet för att hämta in den — vem som helst med lösenfrasen kan läsa och skriva över ögonblicksbilden, så håll den hemlig.",
+
+
   "recovery.btn.open": "🛟 Återställningslösenord",
   "recovery.btn.open.title": "Skydda kortet mot en förlorad webbläsare — återfå ägarskapet med ett lösenord",
   "recovery.adv.btn": "🔑 Återställ kort",
@@ -444,6 +475,7 @@
   "recover.status.alreadyOwned": "Du äger det här kortet redan.",
   "recover.default.label": "Återställt kort",
   "help.backup.3": "**Återställningslösenord** — aktiveras per kort via redigerarens 🛟-knapp: en lösenordskrypterad kopia av kortets signeringsnyckel publiceras på dess reläer. Om du förlorar enheten (ingen säkerhetskopia, ingen synk) återställer **Avancerat → Återställ kort** med kortets delningslänk och lösenordet fullt ägarskap — redigera, rotera nyckel och radera.",
+
   "create.wizard.mode.heading": "Hur ska kortet delas?",
   "create.wizard.mode.body": "I länkläge ligger dekrypteringsnyckeln i länken — den som har länken kan läsa kortet. I godkännandeläge innehåller länken ingen hemlighet: varje person ber om åtkomst och du godkänner dem en i taget. Valet är permanent för detta kort.",
   "create.wizard.mode.link.label": "Hemlig länk",
@@ -464,10 +496,12 @@
   "access.btn.approve": "Godkänn",
   "access.btn.ignore": "Ignorera",
   "access.btn.retry": "Försök publicera igen",
+  "access.btn.resend": "Skicka behörighet igen",
   "access.status.loading": "Hämtar förfrågningar…",
   "access.status.approving": "Publicerar behörighet…",
   "access.status.approved": "Godkänd — behörigheten publicerades.",
   "access.status.grantPending": "Ingen relay tog emot behörigheten ännu — väntar. Försök igen när anslutningen är tillbaka.",
+  "access.status.statePending": "Behörigheten skickades, men ingen relay tog emot ägartillståndet. Skicka igen för att försöka på nytt.",
   "access.status.failed": "Godkännandet misslyckades — försök igen.",
   "pair.no.eligible": "Inga kort tillgängliga för parkoppling — kort i godkännandeläge är dolda tills parkoppling stödjer dem.",
   "invite.device.heading": "Hur öppnar du det här kortet?",
@@ -496,5 +530,5 @@
   "invite.error.grant.title": "Kan inte läsa godkännandet",
   "invite.error.grant.detail": "Godkännandet kunde inte läsas. Försök igen.",
   "invite.error.rotating.title": "Kortet är otillgängligt",
-  "invite.error.rotating.detail": "Kortet kunde inte dekrypteras. Ägaren kanske uppdaterar det — försök igen senare."
+  "invite.error.rotating.detail": "Kortet kunde inte dekrypteras. Ägaren kanske uppdaterar det, kortet kanske inte längre är tillgängligt eller reläerna kanske inte nås just nu — försök igen senare."
 }

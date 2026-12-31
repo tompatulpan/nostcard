@@ -3,9 +3,11 @@
   "page.title.card": "Contact Card",
   "page.title.card.loaded": "{{fn}} - Contact Card — NostCard",
   "page.title.proof": "Privacy Proof — NostCard",
+
   "header.logo.index": "🔐 NostCard",
   "header.logo.card": "🔐 Encrypted Contact Card",
   "header.logo.proof": "🔍 Privacy Proof",
+
   "btn.copy": "Copy",
   "btn.copied": "Copied!",
   "btn.close": "Close",
@@ -21,6 +23,7 @@
   "btn.save.qr": "Save QR as PNG",
   "btn.next": "Next",
   "btn.back": "Back",
+
   "setup.heading": "Create your encrypted contact card",
   "setup.body": "Your contact details are encrypted in the browser before being published to Nostr relays. No server can ever read the content — only people you share the link with.",
   "setup.btn.create": "Create my card",
@@ -28,6 +31,7 @@
   "setup.restore.prompt": "Already have a backup from another device?",
   "setup.btn.restore": "Restore backup",
   "setup.btn.paste": "Paste backup",
+
   "cards.heading": "My Cards",
   "cards.btn.backup": "💾 Backup",
   "cards.btn.backup.title": "Export a backup of all your cards and saved links",
@@ -48,6 +52,7 @@
   "cards.row.btn.edit": "Edit",
   "cards.row.btn.share": "Share",
   "cards.row.btn.rename.title": "Rename",
+
   "saved.heading": "My saved contacts",
   "saved.empty": "No contacts yet. Open a card link and choose \"My personal device\", or tap \"+ Connect\" to pair with someone in person.",
   "contacts.paste.placeholder": "Paste a full link, a compact link (naddr#key), or part 1 of a two-part share…",
@@ -56,9 +61,11 @@
   "contacts.paste.toggle": "Add a contact by pasting a link…",
   "contacts.paste.key.body": "This link is part 1 of a two-part share — it finds the card but cannot read it. Paste part 2 (the key) below and press Add contact.",
   "contacts.share.error": "The shared content did not contain a valid card link — it must include the #key part.",
+
   "adv.btn.open": "⚙️ Advanced",
   "adv.btn.open.title": "Sync, backup, restore, and other advanced options",
   "adv.modal.heading": "Advanced",
+
   "editor.heading": "My contact details",
   "editor.cardname.label": "Card name",
   "editor.cardname.placeholder": "Work, Personal, Minimal…",
@@ -93,6 +100,7 @@
   "editor.btn.save": "Save & publish",
   "editor.btn.delete": "Delete card",
   "editor.btn.delete.title": "Delete this card permanently",
+
   "field.type.cell": "Mobile",
   "field.type.work": "Work",
   "field.type.home": "Home",
@@ -123,12 +131,14 @@
   "field.adr.region": "State / Region",
   "field.adr.postcode": "Postcode",
   "field.adr.country": "Country",
+
   "relay.heading": "Relays",
   "relay.input.placeholder": "wss://your-relay.example.com",
   "relay.btn.add": "Add relay",
   "relay.error.invalid": "Relay URL must start with wss://",
   "relay.error.duplicate": "This relay is already in the list.",
   "relay.error.minimum": "A card must have at least one relay.",
+
   "share.heading": "Share",
   "share.body": "Share the link below with anyone who should see this card. The decryption key is in the <code>#fragment</code> — it never reaches any server.",
   "share.btn.open": "Share this card",
@@ -147,10 +157,12 @@
   "share.split.note": "The base link is not secret — relays already see the card address. Send it by email or chat, and send the key through a different, end-to-end encrypted channel (e.g. Signal). When the recipient opens the base link, the page asks them to paste the key — the card only opens once both parts are combined.",
   "share.split.base.label": "Part 1 — base link (not secret):",
   "share.split.key.label": "Part 2 — decryption key (secret — handle like a password):",
+
   "restore.modal.heading": "Restore backup",
   "restore.modal.body": "Paste the contents of a backup JSON file. Both v2 (NostCard) and v1 (legacy) formats are accepted.",
   "restore.modal.placeholder": "{\"version\":2,\"cards\":[...]}",
   "restore.modal.btn.confirm": "Restore",
+
   "sync.modal.heading": "Sync across devices",
   "sync.modal.body": "A passphrase-derived key is used to publish an encrypted snapshot of your cards to your relays. Enter the same passphrase on another device/browser to pull it in — no account needed.",
   "sync.btn.generate": "Generate new passphrase",
@@ -172,6 +184,7 @@
   "sync.status.pushed.partial": "Pushed to some relays only",
   "sync.status.pulled": "Pulled and merged ✓",
   "sync.status.nothingFound": "No synced snapshot found for this passphrase yet.",
+
   "status.creating": "Creating…",
   "status.deleting": "Deleting…",
   "status.publishing": "Publishing…",
@@ -192,6 +205,7 @@
   "status.rotate.failed": "Key rotation failed: {{error}}",
   "status.fn.required": "Full name is required.",
   "status.rotate.no.fields": "No cached fields — save the card first before rotating the key.",
+
   "create.wizard.name.heading": "Create a card",
   "create.wizard.name.body": "Give your card a name (e.g. Work, Personal, Minimal).",
   "create.wizard.nsec.heading": "Nostr identity — optional",
@@ -207,6 +221,7 @@
   "dialog.v1import.confirm": "This is a legacy backup (v1). We will import your contact data and generate new Nostr identities.\n\nNote: old share links (with ?id=...&tok=...) will NOT work with the new app.",
   "dialog.sync.delete.confirm": "Delete the synced snapshot from relays?\n\nThis is best-effort — some relays may keep serving it. Your local cards are unaffected.",
   "dialog.sync.rotate.confirm": "Rotate the sync passphrase?\n\nThis overwrites the old synced snapshot on the relays with an empty one, requests its deletion, and forgets the sync identity on this device. Deletion is best-effort: a relay that kept an older copy could still serve it to anyone with the old passphrase. If the old passphrase may have leaked, also rotate your card keys. Your local cards are unaffected.",
+
   "alert.create.failed": "Failed to create card: {{error}}",
   "alert.import.v1": "Imported {{n}} card{{s}}. Share new links from the editor.",
   "alert.restore.done": "Restore complete: {{added}} card{{s}} added, {{skipped}} skipped (already present), {{failed}} failed{{links}}.",
@@ -220,6 +235,7 @@
   "alert.sync.deleted": "Synced snapshot deleted from relays.",
   "alert.sync.rotate.partial": "Could not overwrite the old snapshot on any relay. It may still be readable with the old passphrase — if that passphrase leaked, rotate your card keys. The passphrase was kept on this device so you can try again.",
   "alert.delete.partial": "Deletion request sent, but {{relays}} still serve this card. Those relays may be slow to apply or may not honour deletion requests (NIP-09) — the encrypted data may remain there.",
+
   "cv.loading": "Decrypting contact…",
   "cv.live.hint": "✨ This is a live card — always shows the owner's latest details.",
   "cv.trust.heading.inline": "Before we show this contact…",
@@ -253,6 +269,7 @@
   "cv.kill.timeout": "Session timed out and was auto-cleared.",
   "cv.kill.detail": "The contact details and decryption key have been removed from this browser session. Safe to close this tab.",
   "cv.contact.fallback": "Contact",
+
   "dl.heading": "Contact download started",
   "dl.body": "Open the downloaded .vcf file to add {{fn}} to your contacts app.",
   "dl.save.prompt": "Save this card for quick access later?",
@@ -266,6 +283,7 @@
   "dl.confirm.heading": "Download contact?",
   "dl.confirm.body": "This saves {{fn}} as a contact file (.vcf) on this device. Avoid downloading on shared or public computers.",
   "dl.confirm.btn": "⬇️ Download contact",
+
   "error.invalidLink.title": "Invalid link",
   "error.invalidLink.missingParams": "This link is missing required parameters. Make sure you copied the full URL including the #fragment.",
   "error.invalidLink.malformedNaddr": "This link contains a malformed card address. It may have been truncated.",
@@ -279,6 +297,7 @@
   "error.retry.btn": "Try again",
   "error.decrypt.title": "Decryption failed",
   "error.decrypt.detail": "Could not decrypt this card. The link may be corrupted.",
+
   "keyentry.heading": "One last step — enter the key",
   "keyentry.body": "This card was shared in two parts for extra security. The link you opened (part 1) finds the card but cannot read it. Part 2 is a short code sent to you in a separate message — paste it below to open the card.",
   "keyentry.placeholder": "Paste the code from the second message",
@@ -286,6 +305,7 @@
   "keyentry.hint": "The code stays in this page's address — it is never sent to any server.",
   "keyentry.error.empty": "Paste the code you received in the second message.",
   "keyentry.error.invalid": "That code is not valid. Copy the entire code from the second message and try again.",
+
   "proof.error.empty": "Please paste a share URL first.",
   "proof.error.invalidUrl": "Invalid URL. Please paste the full share link (starting with https://).",
   "proof.error.schemeOnly": "Only https:// and http:// URLs are accepted.",
@@ -294,6 +314,7 @@
   "proof.key.placeholder": "Key (part 2) — leave empty if the link above already contains it",
   "proof.error.badNaddr": "Could not decode the card address (naddr). The share link may be corrupted.",
   "proof.error.badKey": "Could not decode the encryption key. The part after # may be corrupted.",
+
   "proof.intro.heading": "What does the relay actually store?",
   "proof.intro.body": "Paste a share link below and this tool will show you, step by step, exactly what is visible on the public Nostr relay vs. what only the link holder can read.",
   "proof.intro.step1.title": "Step 1 — Relay",
@@ -304,6 +325,7 @@
   "proof.intro.step3.desc": "After deleting, confirm the relay no longer returns any data",
   "proof.url.label": "Share URL",
   "proof.btn.run": "Run Demo",
+
   "proof.step1.heading": "What the relay sees",
   "proof.step1.desc": "Fetched directly from the Nostr relay. Shows what metadata is in plaintext and what is locked in the encrypted blob.",
   "proof.step1.notFound.title": "Card not found on relay.",
@@ -315,12 +337,14 @@
   "proof.step1.label.plaintext": "Plaintext metadata the relay can read:",
   "proof.step1.label.blob": "Encrypted contact data (the blob):",
   "proof.step1.caption": "The relay sees the metadata above in plaintext, but the contact details are locked inside the encrypted blob — unreadable without the <code>#key</code> in your link.",
+
   "proof.step2.heading": "What the key unlocks",
   "proof.step2.desc": "Decrypted in the browser using the <code>#key</code> fragment in your link.",
   "proof.step2.decrypt.failed.title": "Decryption failed.",
   "proof.step2.decrypt.failed.detail": "The key in the URL does not match this card. Without the correct key the data is completely unreadable.",
   "proof.step2.no.fields": "Card has no fields yet — save some contact details first.",
   "proof.step2.caption": "Only someone with the complete share link (including the part after #) can see this.",
+
   "proof.step3.heading": "Deletion check",
   "proof.step3.intro1": "Delete the card from",
   "proof.step3.intro.link": "My Cards",
@@ -334,10 +358,12 @@
   "proof.step3.removed.detail": "The relay returned nothing. Your contact data is no longer accessible via this link.",
   "proof.caveat.heading": "Honest caveat about deletion",
   "proof.caveat.body": "Deletion on Nostr is best-effort. A NIP-09 deletion event is sent and most well-behaved relays will comply. However, an archived or non-compliant relay may still hold a copy. This is a property of all public Nostr relays, not specific to this app.",
+
   "connections.btn.new": "+ Connect",
   "connections.notYetFetched": "Fetching…",
   "contacts.badge.paired": "🤝 Paired",
   "contacts.badge.paired.title": "You paired in person — you both hold each other's card",
+
   "pair.start.heading": "Connect with someone",
   "pair.start.pick.body": "Choose which card to share when they scan this code.",
   "pair.start.active.body": "Ask the other person to scan this QR code or open the link — on their own phone, in person.",
@@ -348,6 +374,7 @@
   "pair.countdown": "⏱ Code expires in {{m}}:{{ss}}",
   "pair.expired": "This code expired. Generate a new one.",
   "pair.btn.regenerate": "Generate new code",
+
   "pair.join.heading": "Connect",
   "pair.join.loading": "Looking for the pairing code…",
   "pair.join.found": "You're connecting with \"{{label}}\".",
@@ -359,12 +386,14 @@
   "pair.join.error.title": "Invalid or expired code",
   "pair.join.error.detail": "This pairing code was not found or has expired. Ask for a new QR code.",
   "pair.join.error.badCode": "This pairing link looks malformed.",
+
   "dialog.confirm.generic.title": "Are you sure?",
   "dialog.contact.remove.title": "Remove contact?",
   "dialog.contact.remove.body": "Are you really sure you want to remove this contact from this device? You can add it again if you still have its share link.",
   "dialog.connection.remove.confirm": "Remove this connection?\n\nThis only removes it from your device — it does not notify the other person.",
   "dialog.pair.accept.confirm": "\"{{label}}\" responded to your pairing code.\n\nIs this the person standing in front of you? Only accept if you are pairing in person right now.",
   "alert.connections.imported": ", {{n}} connection{{s}} imported",
+
   "help.btn.open": "? Help",
   "help.btn.open.title": "How to use this app",
   "theme.btn.toggle.title": "Switch between light and dark theme",
@@ -406,6 +435,8 @@
   "help.backup.heading": "Backup and sync",
   "help.backup.1": "**Backup** exports a JSON file containing everything, including your private keys. Anyone with that file controls your cards — store it securely.",
   "help.backup.2": "**Sync** publishes an encrypted snapshot of your cards to your relays using a generated passphrase. Enter the same passphrase on another device to pull it in — anyone with the passphrase can read and overwrite the snapshot, so keep it secret.",
+
+
   "recovery.btn.open": "🛟 Recovery passphrase",
   "recovery.btn.open.title": "Protect this card against a lost browser — regain ownership with a passphrase",
   "recovery.adv.btn": "🔑 Recover card",
@@ -444,6 +475,7 @@
   "recover.status.alreadyOwned": "You already own this card.",
   "recover.default.label": "Recovered Card",
   "help.backup.3": "**Recovery passphrase** — set per card from the editor's 🛟 button: a passphrase-encrypted copy of the card's signing key is published to its relays. If you lose the device (no backup, no sync), **Advanced → Recover card** with the card's share link and the passphrase restores full ownership — edit, rotate key and delete.",
+
   "create.wizard.mode.heading": "How should this card be shared?",
   "create.wizard.mode.body": "Link mode puts the decryption key in the link — anyone with the link can read the card. Approval mode links contain no secret: each person asks for access and you approve them one by one. The choice is permanent for this card.",
   "create.wizard.mode.link.label": "Secret link",
@@ -464,10 +496,12 @@
   "access.btn.approve": "Approve",
   "access.btn.ignore": "Ignore",
   "access.btn.retry": "Retry publish",
+  "access.btn.resend": "Resend grant",
   "access.status.loading": "Fetching requests…",
   "access.status.approving": "Publishing grant…",
   "access.status.approved": "Approved — the grant was published.",
   "access.status.grantPending": "No relay accepted the grant yet — pending. Retry when your connection is back.",
+  "access.status.statePending": "The grant was sent, but no relay accepted the owner state. Resend to retry.",
   "access.status.failed": "Approving failed — try again.",
   "pair.no.eligible": "No cards available for pairing — approval-mode cards are hidden until pairing supports them.",
   "invite.device.heading": "How are you opening this card?",
@@ -496,5 +530,5 @@
   "invite.error.grant.title": "Cannot read the approval",
   "invite.error.grant.detail": "The approval could not be read. Please try again.",
   "invite.error.rotating.title": "Card unavailable",
-  "invite.error.rotating.detail": "The card could not be decrypted. The owner may be updating it — please try again later."
+  "invite.error.rotating.detail": "The card could not be decrypted. The owner may be updating it, the card may no longer be available, or the relays may be temporarily unreachable — please try again later."
 }

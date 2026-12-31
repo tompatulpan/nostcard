@@ -462,6 +462,8 @@ async function openEditor(id) {
   const isApproval = cardForName?.mode === 'approval';
   document.getElementById('rotate-key-row').classList.toggle('hidden', isApproval);
   document.getElementById('btn-access-requests').classList.toggle('hidden', !isApproval);
+  document.getElementById('btn-recovery').classList.toggle('hidden', isApproval);
+  document.getElementById('btn-verify-privacy').classList.toggle('hidden', isApproval);
 
   // Fetch latest from relay ONLY if we have no cached fields yet.
   // This prevents overwriting local edits (e.g., addresses) with potentially stale relay data.
@@ -780,6 +782,7 @@ const createNsecInput = document.getElementById('create-nsec-input');
 const createNsecError = document.getElementById('create-nsec-error');
 
 let createWizardResolve = null;
+const APPROVAL_CARD_CREATION_ENABLED = false;
 
 /** Show one wizard step ('name', 'mode' or 'nsec'); clears any inline error. */
 function setCreateWizardStep(step) {
@@ -863,7 +866,7 @@ document.addEventListener('keydown', e => {
 document.getElementById('btn-create-cancel').addEventListener('click', () => closeCreateCardWizard(null));
 
 document.getElementById('btn-create-next').addEventListener('click', () => {
-  setCreateWizardStep('mode');
+  setCreateWizardStep(APPROVAL_CARD_CREATION_ENABLED ? 'mode' : 'nsec');
 });
 
 document.getElementById('btn-create-mode-back').addEventListener('click', () => {
@@ -877,6 +880,7 @@ document.getElementById('btn-create-mode-link').addEventListener('click', () => 
 });
 
 document.getElementById('btn-create-mode-approval').addEventListener('click', () => {
+  if (!APPROVAL_CARD_CREATION_ENABLED) return;
   // Approval cards always get a fresh key pair — an imported personal nsec
   // would link the card to the owner's real Nostr identity. The nsec step is
   // skipped entirely for this mode.
@@ -1356,10 +1360,14 @@ document.getElementById('modal-share').addEventListener('click', e => {
 
 document.getElementById('btn-access-requests').addEventListener('click', () => openAccessModal());
 document.getElementById('btn-access-close').addEventListener('click', () => {
+  accessModalGeneration++;
   document.getElementById('modal-access').classList.add('hidden');
 });
 document.getElementById('modal-access').addEventListener('click', e => {
-  if (e.target === e.currentTarget) e.currentTarget.classList.add('hidden');
+  if (e.target === e.currentTarget) {
+    accessModalGeneration++;
+    e.currentTarget.classList.add('hidden');
+  }
 });
 
 function setAccessStatus(msg, isError = false) {
@@ -1368,10 +1376,12 @@ function setAccessStatus(msg, isError = false) {
   el.className = isError ? 'status-msg error' : 'status-msg';
 }
 
-/** Persist a mutation on the active card object; returns the updated card. */
-function mutateActiveCard(mutate) {
+let accessModalGeneration = 0;
+
+/** Persist a mutation on a card by id, independent of the currently open editor. */
+function mutateCard(cardId, mutate) {
   const cards = getCards();
-  const idx = cards.findIndex(c => c.id === activeCardId);
+  const idx = cards.findIndex(c => c.id === cardId);
   if (idx < 0) return null;
   mutate(cards[idx]);
   saveCards(cards);
@@ -1381,6 +1391,7 @@ function mutateActiveCard(mutate) {
 async function openAccessModal() {
   const card = getCard(activeCardId);
   if (!card || card.mode !== 'approval') return;
+  const generation = ++accessModalGeneration;
   document.getElementById('access-label').textContent = card.label;
   document.getElementById('access-requests-list').innerHTML = '';
   document.getElementById('access-approved-list').innerHTML = '';
@@ -1390,11 +1401,12 @@ async function openAccessModal() {
 
   // The card code — the owner reads these words out so the requester can
   // verify the card (protects the requester from a swapped invite link).
-  document.getElementById('access-card-code').textContent =
-    (await approval.verificationCode(card.npub)).join(' ');
+  const cardCode = await approval.verificationCode(card.npub);
+  if (generation !== accessModalGeneration) return;
+  document.getElementById('access-card-code').textContent = cardCode.join(' ');
 
   renderApprovedList(card);
-  await refreshAccessRequests(card);
+  await refreshAccessRequests(card, generation);
 }
 
 function renderApprovedList(card) {
@@ -1414,13 +1426,72 @@ function renderApprovedList(card) {
     const dateEl = document.createElement('span');
     dateEl.className = 'saved-link-date';
     dateEl.textContent = formatDate(entry.approvedAt);
+    const statusEl = document.createElement('span');
+    statusEl.className = 'status-msg';
+    const resendBtn = document.createElement('button');
+    resendBtn.className = 'btn btn-ghost btn-sm';
+    resendBtn.textContent = t('access.btn.resend');
+    resendBtn.addEventListener('click', () => resendApprovalGrant(card.id, entry.pub, resendBtn, statusEl));
     row.appendChild(nameEl);
     row.appendChild(dateEl);
+    row.appendChild(resendBtn);
+    row.appendChild(statusEl);
     listEl.appendChild(row);
   }
 }
 
-async function refreshAccessRequests(card) {
+async function publishApprovalGrant(card, pubkey, conversationKey) {
+  const nsecBytes = hexToBytes(card.nsec);
+  const tag = await approval.grantTag(conversationKey, card.id);
+  const content = approval.encryptPayload(conversationKey, {
+    v: approval.PAYLOAD_VERSION,
+    cardId: card.id,
+    key: card.key,
+    keyVersion: card.keyVersion || 1,
+  });
+  const grantResults = await publishGrant(card.relays, nsecBytes, tag, content);
+
+  const selfCk = approval.conversationKeyFor(nsecBytes, card.npub);
+  const stateContent = approval.encryptPayload(selfCk, {
+    v: approval.PAYLOAD_VERSION,
+    key: card.key,
+    keyVersion: card.keyVersion || 1,
+    approved: card.approved || [],
+    revoked: card.revoked || [],
+  });
+  const stateResults = await publishOwnerState(card.relays, nsecBytes, card.id, stateContent);
+  return {
+    grantOk: grantResults.some(result => result.ok),
+    stateOk: stateResults.some(result => result.ok),
+  };
+}
+
+async function resendApprovalGrant(cardId, pubkey, button, statusEl) {
+  const card = getCard(cardId);
+  if (!card || card.mode !== 'approval' || !(card.approved || []).some(entry => entry.pub === pubkey)) return;
+  button.disabled = true;
+  statusEl.textContent = t('access.status.approving');
+  statusEl.className = 'status-msg';
+  try {
+    const nsecBytes = hexToBytes(card.nsec);
+    const ck = approval.conversationKeyFor(nsecBytes, pubkey);
+    const result = await publishApprovalGrant(card, pubkey, ck);
+    statusEl.textContent = !result.grantOk
+      ? t('access.status.grantPending')
+      : result.stateOk
+        ? t('access.status.approved')
+        : t('access.status.statePending');
+    statusEl.className = result.grantOk && result.stateOk ? 'status-msg success' : 'status-msg error';
+  } catch (err) {
+    reportError(err, 'app.access-resend');
+    statusEl.textContent = t('access.status.failed');
+    statusEl.className = 'status-msg error';
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function refreshAccessRequests(card, generation) {
   const listEl = document.getElementById('access-requests-list');
   listEl.innerHTML = '';
   setAccessStatus(t('access.status.loading'));
@@ -1431,6 +1502,7 @@ async function refreshAccessRequests(card) {
   } catch (err) {
     reportError(err, 'app.access-fetch');
   }
+  if (generation !== accessModalGeneration) return;
 
   const nsecBytes = hexToBytes(card.nsec);
   const known = new Set([
@@ -1535,50 +1607,37 @@ async function approveRequest(card, ev, name, ck, ui) {
   ui.statusEl.textContent = t('access.status.approving');
   ui.statusEl.className = 'status-msg';
 
+  let approvalSaved = false;
   try {
-    const nsecBytes = hexToBytes(card.nsec);
-    const keyVersion = card.keyVersion || 1;
-
     // Save locally first (owner intent), then publish grant + owner state.
     // Idempotent on retry: an already-approved pubkey is not added twice.
-    const updated = mutateActiveCard(c => {
+    const updated = mutateCard(card.id, c => {
       if (!(c.approved || []).some(a => a.pub === ev.pubkey)) {
         c.approved = [...(c.approved || []), { pub: ev.pubkey, name, approvedAt: new Date().toISOString() }];
       }
     });
     if (!updated) throw new Error('card not found');
+    approvalSaved = true;
+    renderApprovedList(updated);
 
-    const tag = await approval.grantTag(ck, card.id);
-    const grantContent = approval.encryptPayload(ck, {
-      v: approval.PAYLOAD_VERSION, cardId: card.id, key: card.key, keyVersion,
-    });
-    const grantResults = await publishGrant(card.relays, nsecBytes, tag, grantContent);
-
-    // Owner state — encrypted to the card's own key; the basis for recovery
-    // and two-device merge (build step 3).
-    const selfCk = approval.conversationKeyFor(nsecBytes, card.npub);
-    const stateContent = approval.encryptPayload(selfCk, {
-      v: approval.PAYLOAD_VERSION,
-      key: card.key,
-      keyVersion,
-      approved: updated.approved,
-      revoked: updated.revoked || [],
-    });
-    await publishOwnerState(card.relays, nsecBytes, card.id, stateContent);
-
-    if (!grantResults.some(r => r.ok)) {
+    const result = await publishApprovalGrant(updated, ev.pubkey, ck);
+    if (!result.grantOk) {
       // Never claim success when no relay accepted the grant — pending + retry.
       ui.statusEl.textContent = t('access.status.grantPending');
       ui.statusEl.className = 'status-msg error';
       ui.retryBtn.classList.remove('hidden');
-      ui.ignoreBtn.disabled = false;
       return;
     }
 
+    if (!result.stateOk) {
+      ui.statusEl.textContent = t('access.status.statePending');
+      ui.statusEl.className = 'status-msg error';
+      ui.retryBtn.classList.remove('hidden');
+      return;
+    }
     ui.statusEl.textContent = t('access.status.approved');
     ui.statusEl.className = 'status-msg success';
     ui.row.remove();
-    renderApprovedList(getCard(activeCardId) || updated);
     if (!document.getElementById('access-requests-list').children.length) {
       document.getElementById('access-empty').classList.remove('hidden');
     }
@@ -1586,13 +1645,17 @@ async function approveRequest(card, ev, name, ck, ui) {
     reportError(err, 'app.access-approve');
     ui.statusEl.textContent = t('access.status.failed');
     ui.statusEl.className = 'status-msg error';
-    ui.approveBtn.disabled = false;
-    ui.ignoreBtn.disabled = false;
+    if (approvalSaved) {
+      ui.retryBtn.classList.remove('hidden');
+    } else {
+      ui.approveBtn.disabled = false;
+      ui.ignoreBtn.disabled = false;
+    }
   }
 }
 
 function ignoreRequest(card, ev, row) {
-  mutateActiveCard(c => {
+  mutateCard(card.id, c => {
     c.ignored = [...new Set([...(c.ignored || []), ev.pubkey])];
   });
   row.remove();
@@ -1615,6 +1678,7 @@ document.getElementById('btn-verify-privacy').addEventListener('click', (e) => {
   if (!activeCardId) return;
   const card = getCard(activeCardId);
   if (!card) return;
+  if (card.mode === 'approval') return;
   // Pass the share URL (which contains the #key) in the fragment — the query
   // string is transmitted to servers, the fragment never is.
   const proofUrl = `proof.html#url=${encodeURIComponent(buildShareUrl(card))}`;
@@ -3391,7 +3455,7 @@ function updateRecoveryModalState() {
 
 function openRecoveryModal() {
   const card = getCard(activeCardId);
-  if (!card) return;
+  if (!card || card.mode === 'approval') return;
   document.getElementById('recovery-label').textContent = card.label;
   document.getElementById('recovery-reveal').classList.add('hidden');
   document.getElementById('recovery-passphrase-value').value = '';
@@ -3432,7 +3496,7 @@ function pushSyncAfterRecoveryChange() {
 
 document.getElementById('btn-recovery-generate').addEventListener('click', async () => {
   const card = getCard(activeCardId);
-  if (!card) return;
+  if (!card || card.mode === 'approval') return;
 
   // Replacing an existing passphrase invalidates the old one — confirm first
   if (card.recovery && !(await openConfirmModal({
@@ -3480,7 +3544,7 @@ document.getElementById('btn-recovery-generate').addEventListener('click', async
 
 document.getElementById('btn-recovery-remove').addEventListener('click', async () => {
   const card = getCard(activeCardId);
-  if (!card || !card.recovery) return;
+  if (!card || card.mode === 'approval' || !card.recovery) return;
   if (!(await openConfirmModal({
     title:        t('dialog.confirm.generic.title'),
     body:         t('dialog.recovery.remove.confirm', { label: card.label }),

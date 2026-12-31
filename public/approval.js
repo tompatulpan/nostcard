@@ -48,6 +48,8 @@ const MAX_SMALL_EVENT_CONTENT = 4_096;
 
 /** Clock-skew slack for "dated in the future" request rejection (seconds). */
 const FUTURE_SKEW_SECONDS = 300;
+/** Requests are republished at most every seven days; older requests are stale. */
+const REQUEST_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 // ---------------------------------------------------------------------------
 // Small local codecs (kept local so this module stays vendor-only)
@@ -213,17 +215,18 @@ export function validateRequestEvent(event, { kind, cardPubkey, cardId, nowSec }
   if (!event || typeof event !== 'object') return false;
   if (event.kind !== kind) return false;
   if (!isHexPubkey(event.pubkey)) return false;
-  if (!Array.isArray(event.tags)) return false;
+  if (!Array.isArray(event.tags) || !event.tags.every(Array.isArray)) return false;
   if (!event.tags.some(t => t[0] === 'd' && t[1] === cardId)) return false;
   if (!event.tags.some(t => t[0] === 'p' && t[1] === cardPubkey)) return false;
   const expiration = event.tags.find(t => t[0] === 'expiration');
-  if (expiration) {
-    const exp = Number(expiration[1]);
-    if (!Number.isFinite(exp) || exp <= nowSec) return false; // expired
-  }
+  if (!expiration || !/^\d+$/.test(expiration[1] || '')) return false;
+  const exp = Number(expiration[1]);
+  if (!Number.isSafeInteger(exp) || exp <= nowSec) return false;
   // Future-dated requests are skipped — with a small clock-skew slack so a
   // legit request from a slightly-fast clock is not dropped.
-  if (typeof event.created_at !== 'number' || event.created_at > nowSec + FUTURE_SKEW_SECONDS) return false;
+  if (!Number.isSafeInteger(event.created_at)
+      || event.created_at > nowSec + FUTURE_SKEW_SECONDS
+      || event.created_at < nowSec - REQUEST_TTL_SECONDS - FUTURE_SKEW_SECONDS) return false;
   if (typeof event.content !== 'string' || event.content.length > MAX_SMALL_EVENT_CONTENT) return false;
   return verifyEventSafe(event);
 }
@@ -240,7 +243,7 @@ export function validateGrantEvent(event, { kind, cardPubkey, grantTag: expected
   if (!event || typeof event !== 'object') return false;
   if (event.kind !== kind) return false;
   if (event.pubkey !== cardPubkey) return false;
-  if (!Array.isArray(event.tags)) return false;
+  if (!Array.isArray(event.tags) || !event.tags.every(Array.isArray)) return false;
   if (!event.tags.some(t => t[0] === 'd' && t[1] === expectedTag)) return false;
   if (typeof event.content !== 'string' || event.content.length > MAX_SMALL_EVENT_CONTENT) return false;
   return verifyEventSafe(event);
@@ -257,7 +260,7 @@ export function validateOwnerStateEvent(event, { kind, cardPubkey, cardId }) {
   if (!event || typeof event !== 'object') return false;
   if (event.kind !== kind) return false;
   if (event.pubkey !== cardPubkey) return false;
-  if (!Array.isArray(event.tags)) return false;
+  if (!Array.isArray(event.tags) || !event.tags.every(Array.isArray)) return false;
   if (!event.tags.some(t => t[0] === 'd' && t[1] === cardId)) return false;
   if (typeof event.content !== 'string' || event.content.length > MAX_PAYLOAD_CHARS) return false;
   return verifyEventSafe(event);

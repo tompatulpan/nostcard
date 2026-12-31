@@ -621,15 +621,16 @@ export async function publishRequest(relays, requesterNsec, cardId, cardPubkey, 
  * @param {string[]} relays
  * @param {string}   cardPubkey  Card owner's public key (hex) — the p tag
  * @param {string}   cardId
- * @param {{ limit?: number, maxPages?: number, fallbackRelays?: string[] }} [opts]
+ * @param {{ limit?: number, fallbackRelays?: string[] }} [opts]
  * @returns {Promise<object[]>} validated raw events, newest first
  */
-export async function fetchRequests(relays, cardPubkey, cardId, { limit = 50, maxPages = 4, fallbackRelays = DEFAULT_RELAYS } = {}) {
+export async function fetchRequests(relays, cardPubkey, cardId, { limit = 50, fallbackRelays = DEFAULT_RELAYS } = {}) {
   const query = async (list, maxWait) => {
     const collected = new Map();
     let until = null;
-    for (let page = 0; page < maxPages; page++) {
-      const filter = { kinds: [REQUEST_KIND], '#p': [cardPubkey], '#d': [cardId], limit };
+    const since = Math.max(0, Math.floor(Date.now() / 1000) - REQUEST_TTL_SECONDS);
+    for (;;) {
+      const filter = { kinds: [REQUEST_KIND], '#p': [cardPubkey], '#d': [cardId], since, limit };
       if (until !== null) filter.until = until;
       let events;
       try {
@@ -638,7 +639,12 @@ export async function fetchRequests(relays, cardPubkey, cardId, { limit = 50, ma
         break;
       }
       if (!events.length) break;
-      for (const ev of events) collected.set(ev.id, ev);
+      let added = false;
+      for (const ev of events) {
+        if (!collected.has(ev.id)) added = true;
+        collected.set(ev.id, ev);
+      }
+      if (!added) break;
       if (events.length < limit) break;
       until = Math.min(...events.map(e => e.created_at)) - 1;
     }

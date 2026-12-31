@@ -334,6 +334,7 @@ function showInviteNameForm(ctx) {
   input.focus();
 
   const submit = async () => {
+    if (btn.disabled) return;
     const name = approval.sanitizeRequestName(input.value);
     if (!name) {
       errEl.textContent = t('invite.name.error.empty');
@@ -407,12 +408,25 @@ async function openWithGrant(ctx, saved) {
   } catch { /* treated as "no grant yet" below */ }
 
   if (!grant) {
-    // Still waiting — show the codes again so they can be compared.
+    // The first request may have failed to publish, or its seven-day expiry
+    // may have elapsed. Re-publish with the same key and replace the prior
+    // request instead of creating a new identity on each visit.
+    let publishOk = false;
+    try {
+      const content = approval.encryptPayload(ck, {
+        v: approval.PAYLOAD_VERSION,
+        name: approval.sanitizeRequestName(saved.name),
+      });
+      const results = await publishRequest(ctx.relays, nsec, ctx.cardId, ctx.cardPubkey, content);
+      publishOk = results.some(result => result.ok);
+    } catch {
+      // The waiting screen shows that the request still needs to be published.
+    }
     return showWaitingScreen(ctx, {
       nsec,
       npub: derivePublicKey(nsec),
       name: saved.name,
-      publishOk: true,
+      publishOk,
     });
   }
 

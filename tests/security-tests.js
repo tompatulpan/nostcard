@@ -243,6 +243,17 @@ async function testApprovalEventValidation() {
     !approval.validateRequestEvent(wire(finalizeEvent({ kind: 36352, created_at: nowSec, tags: [['d', 'other'], ['p', cardPub]], content: 'x' }, annaNsec)), reqExpected));
   check('expired request rejected',
     !approval.validateRequestEvent(wire(finalizeEvent({ kind: 36352, created_at: nowSec, tags: [['d', 'card123'], ['p', cardPub], ['expiration', String(nowSec - 10)]], content: 'x' }, annaNsec)), reqExpected));
+  check('request without expiration rejected',
+    !approval.validateRequestEvent(wire(finalizeEvent({ kind: 36352, created_at: nowSec, tags: [['d', 'card123'], ['p', cardPub]], content: 'x' }, annaNsec)), reqExpected));
+  check('request with malformed tags rejected',
+    !approval.validateRequestEvent(wire({ ...reqEv, tags: [null] }), reqExpected));
+  check('stale request rejected',
+    !approval.validateRequestEvent(wire(finalizeEvent({
+      kind: 36352,
+      created_at: nowSec - 8 * 24 * 60 * 60,
+      tags: [['d', 'card123'], ['p', cardPub], ['expiration', String(nowSec + 3600)]],
+      content: 'x',
+    }, annaNsec)), reqExpected));
   check('future-dated request rejected',
     !approval.validateRequestEvent(wire(finalizeEvent({ kind: 36352, created_at: nowSec + 10000, tags: reqTags, content: 'x' }, annaNsec)), reqExpected));
   check('request with tampered content rejected (bad signature)',

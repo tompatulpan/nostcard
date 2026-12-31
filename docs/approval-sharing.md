@@ -1,9 +1,9 @@
 # Approval sharing (proposal)
 
-**Status:** build step 1 implemented (new approval cards: request, codes,
-approve, read; backup/restore and sync carry the fields; rotate and pairing
-hidden for these cards). Steps 2–4 below are still proposals. See the build
-order table for what remains.
+**Status:** build step 1 implemented but not enabled for new cards until step 2
+is complete (revoke and rotate). Request, codes, approve, read, backup/restore
+and sync carry the fields; rotate and pairing are hidden for approval cards.
+Steps 2–4 below are still proposals. See the build order table for what remains.
 
 ## Goal
 
@@ -195,7 +195,7 @@ Revocation must not claim success when nothing was published. Link-mode key rota
 | Step | Contents | Done when | Status |
 |---|---|---|---|
 | 0 | Publish result fix (**done**) | An unreachable relay is shown as failed | done |
-| 1 | New approval cards: request, codes, approve, read. Backup and restore keep the fields. No rotate or pairing for these cards | A second browser reads the card only after approval, also after the owner restores a backup | **implemented** — `public/approval.js`, kinds 36352–36354 in `public/nostr.js`, invite flow in `public/card.js`, mode choice + access panel in `public/app.js`, covered by `tests/security-tests.js` and `tools/smoke-approval.mjs`. Browser-UI pass still pending (no real-browser test run yet) |
+| 1 | New approval cards: request, codes, approve, read. Backup and restore keep the fields. No rotate or pairing for these cards | A second browser reads the card only after approval, also after the owner restores a backup | **implemented, not enabled for new cards until step 2** — `public/approval.js`, kinds 36352–36354 in `public/nostr.js`, invite flow in `public/card.js`, access panel in `public/app.js`, covered by `tests/security-tests.js` and `tools/smoke-approval.mjs`. Browser-UI pass still pending (no real-browser test run yet) |
 | 2 | Revoke and rotate, merge rules | A revoked browser cannot read the next update; others can | proposal |
 | 3 | Owner state event, recovery, two owner devices | Recovery with invite link and passphrase restores the approved list | proposal (owner state is already published on approve; recovery/two-device use is not) |
 | 4 | Switch existing cards, in-app contacts, in-person pairing as approval | Pairing creates a grant without sending the card key | proposal |
