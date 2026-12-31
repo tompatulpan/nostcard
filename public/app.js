@@ -782,7 +782,7 @@ const createNsecInput = document.getElementById('create-nsec-input');
 const createNsecError = document.getElementById('create-nsec-error');
 
 let createWizardResolve = null;
-const APPROVAL_CARD_CREATION_ENABLED = false;
+const APPROVAL_CARD_CREATION_ENABLED = true;
 
 /** Show one wizard step ('name', 'mode' or 'nsec'); clears any inline error. */
 function setCreateWizardStep(step) {
