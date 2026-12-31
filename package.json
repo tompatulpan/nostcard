@@ -4,7 +4,7 @@
   "description": "Zero-knowledge, client-side encrypted vCard sharing via Nostr relays",
   "private": true,
   "dependencies": {
-    "nostr-tools": "2.23.9"
+    "nostr-tools": "2.27.0"
   },
   "devDependencies": {
     "esbuild": "^0.28.1",
