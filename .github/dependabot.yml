@@ -1,0 +1,19 @@
+version: 2
+updates:
+  # npm dependencies. NOTE: nostr-tools is pinned to an exact version and
+  # vendored into public/vendor/nostr-tools.js — a bump PR only changes
+  # package.json/package-lock.json. Before merging, rebuild and test the
+  # bundle, then commit it together with the manifest changes:
+  #   npm install && npm run build:vendor && npm test
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 5
+
+  # GitHub Actions workflows (.github/workflows/)
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 5
