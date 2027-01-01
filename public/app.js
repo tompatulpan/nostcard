@@ -40,6 +40,7 @@ import { generateRecoveryPassphrase, isValidRecoveryPassphrase, setRecoveryData,
 import { generatePairingCode, derivePairingIdentity, publishPairingPayload, fetchPairingPayload, cleanupPairing, PAIR_TTL_MS } from './pairing.js';
 import {
   STORAGE_KEYS, readJson, writeJson, secureReadJson, secureWriteJson,
+  clearAccountData,
   htmlEscape, makeInitials, extractNaddrFromUrl, sameSharedCardUrl, isSafeLinkUrl,
   bytesToHex, hexToBytes, bytesToBase64url, base64urlToBytes,
   getTrust, setTrust, contactFieldRow, appendContactRows, downloadVcf, detectUrlPlatform,
@@ -2017,6 +2018,7 @@ async function showCardViewScreen(url, mode) {
   document.getElementById('cv-contact-fields').innerHTML = '';
   document.getElementById('cv-contact-avatar').textContent = '';
   document.getElementById('cv-contact-fn').textContent     = '';
+  document.getElementById('cv-card-full-url').value = '';
   document.getElementById('cv-public-mode-banner').classList.add('hidden');
   document.getElementById('cv-btn-done').classList.add('hidden');
   document.getElementById('cv-btn-save-link').classList.add('hidden');
@@ -2147,13 +2149,15 @@ function showCvError(title, detail, retryable = false, inviteUrl = null) {
 
   // The invite page can request access and shows the verification words.
   document.getElementById('cv-btn-invite-page')?.remove();
-  if (inviteUrl) {
+  const parsedInvite = inviteUrl && parsePastedShareLink(inviteUrl);
+  if (parsedInvite?.invite) {
+    const safeInviteUrl = buildContactShareUrl(parsedInvite);
     const btn = document.createElement('button');
     btn.id        = 'cv-btn-invite-page';
     btn.className = 'btn btn-primary';
     btn.style.cssText = 'margin-top:1rem;margin-right:8px';
     btn.textContent = t('cv.error.invite.open');
-    btn.addEventListener('click', () => location.assign(inviteUrl));
+    btn.addEventListener('click', () => location.assign(safeInviteUrl));
     document.getElementById('cv-btn-back-error').insertAdjacentElement('beforebegin', btn);
   }
 
@@ -2319,6 +2323,9 @@ function renderCvCard(fields, vcardText, trusted, ownerPreview) {
     if (cvKillTimer)          clearTimeout(cvKillTimer);
     if (cvCountdownInterval)  clearInterval(cvCountdownInterval);
     vcardText = '';
+    cvLastLoad = null;
+    document.title = t('page.title.index');
+    document.getElementById('cv-card-full-url').value = '';
     const section = document.getElementById('cv-screen-card');
     if (!section) return;
     const msgs = { manual: t('cv.kill.manual'), download: t('cv.kill.download'), 'tab-hidden': t('cv.kill.tab'), timeout: t('cv.kill.timeout') };
@@ -2486,20 +2493,7 @@ document.getElementById('btn-clear-all').addEventListener('click', async () => {
     body:         t('dialog.logout.confirm'),
     confirmLabel: t('cards.btn.logout'),
   }))) return;
-  const cards = getCards();
-  for (const c of cards) {
-    localStorage.removeItem(STORAGE_KEYS.fields(c.id));
-    localStorage.removeItem(STORAGE_KEYS.relayStatus(c.id));
-  }
-  for (const c of getConnections()) {
-    localStorage.removeItem(STORAGE_KEYS.connectionFields(c.id));
-  }
-  clearRecipientAccess();
-  localStorage.removeItem(STORAGE_KEYS.cards);
-  localStorage.removeItem(STORAGE_KEYS.savedLinks);
-  localStorage.removeItem(STORAGE_KEYS.connections);
-  localStorage.removeItem(STORAGE_KEYS.deletedCards);
-  clearSyncIdentity();
+  clearAccountData();
   activeCardId = null;
   location.reload();
 });
@@ -2672,6 +2666,24 @@ function parsePastedShareLink(raw) {
 function buildContactShareUrl({ naddr, key, invite }) {
   if (invite) return approval.buildInviteUrl(location.origin, CARD_PATH, encodeURIComponent(naddr));
   return `${location.origin}${CARD_PATH}?naddr=${encodeURIComponent(naddr)}#${encodeURIComponent(key)}`;
+}
+
+function savedLinkFromBackup(item) {
+  if (typeof item?.url !== 'string' || !isSafeLinkUrl(item.url)) return null;
+  const parsed = parsePastedShareLink(item.url);
+  if (!parsed || (!parsed.key && !parsed.invite)) return null;
+
+  let decoded;
+  try { decoded = naddrDecode(parsed.naddr); } catch { return null; }
+  if (decoded.kind !== CARD_KIND) return null;
+
+  const stamp = typeof item.savedAt === 'string' ? item.savedAt : new Date().toISOString();
+  return {
+    url: buildContactShareUrl(parsed),
+    label: String(item.label || 'Contact').slice(0, 100),
+    savedAt: stamp,
+    updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : stamp,
+  };
 }
 
 async function addContactFromPaste() {
@@ -3665,12 +3677,9 @@ async function importBackup(json, { navigate = true, fromSync = false } = {}) {
   const existingLinks = getSavedLinks();
   let linksAdded = 0;
   for (const item of linkPayloads) {
-    if (!item?.url?.trim()) continue;
-    if (existingLinks.some(l => sameSharedCardUrl(l.url, item.url))) continue;
-    // Reject arbitrary-scheme injection; http:// only allowed on localhost (dev)
-    if (!isSafeLinkUrl(item.url)) continue;
-    const stamp = item.savedAt || new Date().toISOString();
-    existingLinks.push({ url: item.url, label: item.label || 'Contact', savedAt: stamp, updatedAt: item.updatedAt || stamp });
+    const link = savedLinkFromBackup(item);
+    if (!link || existingLinks.some(l => sameSharedCardUrl(l.url, link.url))) continue;
+    existingLinks.push(link);
     linksAdded++;
   }
   saveSavedLinks(existingLinks);

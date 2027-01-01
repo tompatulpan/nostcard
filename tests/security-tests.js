@@ -251,9 +251,9 @@ async function testApprovalEventValidation() {
 
   check('valid request event accepted', approval.validateRequestEvent(wire(reqEv), reqExpected));
   check('request with wrong p tag rejected',
-    !approval.validateRequestEvent(wire(finalizeEvent({ kind: 36352, created_at: nowSec, tags: [['d', 'card123'], ['p', annaPub]], content: 'x' }, annaNsec)), reqExpected));
+    !approval.validateRequestEvent(wire(finalizeEvent({ kind: 36352, created_at: nowSec, tags: [['d', 'card123'], ['p', annaPub], ['expiration', String(nowSec + 3600)]], content: 'x' }, annaNsec)), reqExpected));
   check('request with wrong d tag rejected',
-    !approval.validateRequestEvent(wire(finalizeEvent({ kind: 36352, created_at: nowSec, tags: [['d', 'other'], ['p', cardPub]], content: 'x' }, annaNsec)), reqExpected));
+    !approval.validateRequestEvent(wire(finalizeEvent({ kind: 36352, created_at: nowSec, tags: [['d', 'other'], ['p', cardPub], ['expiration', String(nowSec + 3600)]], content: 'x' }, annaNsec)), reqExpected));
   check('expired request rejected',
     !approval.validateRequestEvent(wire(finalizeEvent({ kind: 36352, created_at: nowSec, tags: [['d', 'card123'], ['p', cardPub], ['expiration', String(nowSec - 10)]], content: 'x' }, annaNsec)), reqExpected));
   check('request without expiration rejected',
@@ -442,6 +442,7 @@ async function testApprovalUiFlows() {
     getTrust: () => false, setTrust() {},
     autoSaveLink: url => { savedLinks.push(url); },
     cvLastLoad: null, cvReturnRoute: null, CARD_PATH: '/card', location: { origin: 'https://nostcard.test' },
+    isSafeLinkUrl: url => { try { return ['http:', 'https:'].includes(new URL(url).protocol); } catch { return false; } },
     renderCvCard: (_fields, _text, trusted) => renders.push(trusted),
     naddrDecode: () => ({ kind: 1, pubkey: 'peer', identifier: 'peer-id', relays: ['relay'] }),
     isValidRelayUrl: () => true,
@@ -461,11 +462,19 @@ async function testApprovalUiFlows() {
   });
   for (const name of ['setRotationStatus', 'runApprovalRotation', 'publishPendingApprovalRotation',
     'storeRequesterKey', 'confirmPersonalDevice', 'ensurePairingRequester', 'showCvTrustGate',
-    'parsePastedShareLink', 'buildContactShareUrl', 'addContactFromPaste',
+    'parsePastedShareLink', 'buildContactShareUrl', 'savedLinkFromBackup', 'addContactFromPaste',
     'completePairStart', 'confirmPairJoin', 'showPairJoinError', 'createPairingGrant',
     'publishApprovalGrant', 'isValidPeerPayload', 'connectionFromBackup', 'clearRecipientAccess']) {
     runInContext(functionSource(name), context);
   }
+  const importedInvite = context.savedLinkFromBackup({
+    url: 'https://evil.example/card?naddr=naddr1qqpz&invite=1',
+    label: 'Mom',
+  });
+  check('imported invite links are rebuilt on this app origin',
+    importedInvite?.url === 'https://nostcard.test/card?naddr=naddr1qqpz&invite=1');
+  check('incomplete imported links are rejected',
+    context.savedLinkFromBackup({ url: 'https://evil.example/card?naddr=naddr1qqpz' }) === null);
   const start = source.indexOf("document.getElementById('btn-switch-mode').addEventListener");
   const end = source.indexOf("document.getElementById('btn-rotate-key').addEventListener", start);
   runInContext(source.slice(start, end), context);

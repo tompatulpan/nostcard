@@ -80,6 +80,21 @@ export const STORAGE_KEYS = {
 };
 
 /**
+ * Clear account and recipient data while retaining display preferences and
+ * rate-limit state, which must not be reset by logging out.
+ */
+export function clearAccountData() {
+  const keep = new Set([STORAGE_KEYS.lang, STORAGE_KEYS.theme]);
+  const rateLimitPrefix = 'e2e:rl:';
+  const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i));
+  for (const key of keys) {
+    if (key?.startsWith('e2e:') && !keep.has(key) && !key.startsWith(rateLimitPrefix)) {
+      localStorage.removeItem(key);
+    }
+  }
+}
+
+/**
  * Read and parse a JSON localStorage value. Storage may be blocked (public
  * mode, sandboxed iframe, quota) — returns the fallback instead of throwing.
  * @template T

@@ -241,6 +241,7 @@ function showKeyEntry(naddr) {
       return;
     }
 
+    input.value = '';
     history.replaceState(null, '', `${location.pathname}${location.search}#${key}`);
 
     section.classList.add('hidden');
@@ -675,6 +676,10 @@ function renderCard(fields, vcardText, trusted, ownerPreview, relayTs) {
     if (countdownInterval) clearInterval(countdownInterval);
 
     vcardText = ''; // zero plaintext from closure
+    cardFullUrl = null;
+    document.title = t('page.title.card');
+    const fullUrlInput = document.getElementById('card-full-url');
+    if (fullUrlInput) fullUrlInput.value = '';
 
     history.replaceState(null, '', location.pathname);
     if (!trusted) restorePublicTraces();

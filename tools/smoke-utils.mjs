@@ -16,11 +16,13 @@ globalThis.localStorage = {
   getItem:    k => (store.has(k) ? store.get(k) : null),
   setItem:    (k, v) => store.set(k, String(v)),
   removeItem: k => store.delete(k),
+  key:        i => [...store.keys()][i] ?? null,
+  get length() { return store.size; },
 };
 
 const { default: assert } = await import('node:assert');
 const {
-  STORAGE_KEYS, readJson, writeJson,
+  STORAGE_KEYS, readJson, writeJson, clearAccountData,
   htmlEscape, makeInitials, bytesToHex, hexToBytes, bytesToBase64url, base64urlToBytes,
   sameSharedCardUrl, isSafeLinkUrl, getTrust, setTrust, detectUrlPlatform,
   mergeFieldCaches,
@@ -151,6 +153,21 @@ assert.ok(!store.has(STORAGE_KEYS.fields('c5')), 'non-object entry skipped');
 assert.strictEqual(cacheOf('c6').fn, 'ok');
 mergeFieldCaches(null);   // no-op, no throw
 mergeFieldCaches(undefined);   // no-op, no throw
+
+// --- account data clearing --------------------------------------------------
+store.set('e2e:fields:deleted-card', JSON.stringify({ fn: 'Private' }));
+store.set('e2e:exported:deleted-card', '1');
+store.set(STORAGE_KEYS.lang, 'en');
+store.set(STORAGE_KEYS.theme, 'dark');
+store.set(STORAGE_KEYS.rateLimit('recover'), JSON.stringify({ attempts: [] }));
+store.set('unrelated:key', 'untouched');
+clearAccountData();
+assert.ok(!store.has('e2e:fields:deleted-card'), 'orphaned field caches are removed');
+assert.ok(!store.has('e2e:exported:deleted-card'), 'orphaned export markers are removed');
+assert.strictEqual(store.get(STORAGE_KEYS.lang), 'en', 'language preference is retained');
+assert.strictEqual(store.get(STORAGE_KEYS.theme), 'dark', 'theme preference is retained');
+assert.ok(store.has(STORAGE_KEYS.rateLimit('recover')), 'rate-limit state is retained across logout');
+assert.strictEqual(store.get('unrelated:key'), 'untouched', 'non-app storage is not removed');
 
 // Blocked storage → silently skipped, no throw
 const realStorage = globalThis.localStorage;
