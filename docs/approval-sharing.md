@@ -1,9 +1,11 @@
 # Approval sharing (proposal)
 
-**Status:** build steps 1–3 implemented. New approval cards are enabled;
-revoke/rotate is retryable, and a keyless invite plus recovery passphrase can
-restore the owner key and current approval list on another device. Pairing
-remains a proposal. See the build order table for what remains.
+**Status:** build steps 1–4 implemented. New approval cards are enabled;
+revoke/rotate is retryable, keyless invite plus recovery passphrase restores
+the owner key and current approval list on another device, existing link-mode
+cards can be switched to approval mode, the in-app contact viewer handles
+invite links, and in-person pairing creates grants instead of sending the
+card key. See the build order table for details.
 
 ## Goal
 
@@ -158,10 +160,29 @@ Revoking stops access to **future** versions. It cannot remove what the person a
 ### Switch an existing card to approval mode
 
 1. Warn that secret links, saved links and paired connections for this card stop working.
-2. Rotate the key.
-3. Set `mode: 'approval'`.
+2. Read owner state on every configured relay. If a read fails, change nothing.
+   If state already exists (switched on another device), keep its access lists
+   and rotate from it.
+3. Save the fresh key, `mode: 'approval'` and a `rotationPending` record locally before publishing anything.
+4. Publish owner state (including `cardId`), then the re-encrypted card with a later timestamp. Check that each event is accepted by at least one relay.
+5. Clear the pending record only after both publications succeed, and push the sync snapshot. Interrupted switches reuse the saved key via the rotation retry in the access panel, even if no initial owner state reached a relay. Edits and pairing remain blocked while pending.
 
 Switching back is not supported. Create a new card instead.
+
+Approval pairing puts the grants in the handshake, so nobody types the
+verification words — both people are standing there. The starter's offer
+carries a fresh requester public key. A joiner who picks an approval card
+grants that key before answering; a starter with an approval card grants the
+joiner's key after accepting. If the starter rejects the answer, the joiner's
+approved list keeps an entry whose private key was discarded.
+
+Storing a requester key requires confirmation that this is a personal, trusted
+device. Cancelling stores no key or connection. A key whose access was removed
+is replaced, not reused. A grant does not itself establish device trust: the
+inline viewer uses the normal trust gate, including public-mode clearing, and
+never auto-saves invite links. Failed grant or owner-state publication leaves
+pairing incomplete with a retry; the pairing channel is retained until success,
+cancellation or expiry. Logout removes requester keys and trust flags.
 
 ### Recover an approval card on another device
 
@@ -198,18 +219,18 @@ sharing updates.
 
 These are places where the current code assumes every card has a secret link.
 
-- **Restore drops unknown fields.** `importBackup` builds each card from a fixed list of properties. A restored approval card would come back as a link card, and the share dialog would hand out the key. Carry `mode`, `keyVersion`, `approved`, `revoked`, `ignored` and `rotationPending`.
-- **Old versions of the app.** Use backup `version: 4` when a snapshot holds an approval card, so older deployments reject it instead of dropping the fields.
-- **Sync is last-writer-wins.** Merge `approved` and `revoked` as unions, with `revoked` winning. The higher `keyVersion` wins the key. A revoked public key is never approved again; the person sends a new request.
-- **Two devices can undo a revocation.** Both can create the same `keyVersion`, or the winning key may come from a device that had not seen a revocation and granted it to that person. In either case, rotate again after the merge.
-- **The vCard `SOURCE` field** (`canonicalUrl`) has no key, so it opens the key entry screen. Approval cards need `&invite=1` there.
-- **Backups hold other people's names.** The access lists go into the backup file, which is plain JSON today. Encrypt backups with a passphrase before release.
-- **Links with a key are built in several places:** `buildShareUrl`, `buildDownloadUrl`, the compact and split fields in `openShareModal`, and the QR code. Approval cards show only the invite link and its QR code.
-- **Pairing sends the card key** (`beginPairStart`, `confirmPairJoin`). Hide approval cards from the pairing card picker until pairing can create a grant instead.
-- **The in-app contact viewer expects a key.** `card.js` auto-saves links, and `app.js` asks for a key when one is missing. Do not auto-save invite links until the viewer handles them.
-- **Approval recovery must not require `#key`.** It recovers the signing key with the recovery passphrase, then reads the current AES key and approved/revoked lists from owner state.
-- **Interrupted rotations** persist as `rotationPending` in backups and sync. A retry reuses the pending key/version unless merge conflict requires a fresh key.
-- **Card identity.** Require a new key pair for approval cards, not an imported personal `nsec`.
+- **Restore drops unknown fields.** `importBackup` builds each card from a fixed list of properties. A restored approval card would come back as a link card, and the share dialog would hand out the key. Carry `mode`, `keyVersion`, `approved`, `revoked`, `ignored` and `rotationPending`. **(addressed)**
+- **Old versions of the app.** Use backup `version: 4` when a snapshot holds an approval card, so older deployments reject it instead of dropping the fields. **(addressed)**
+- **Sync is last-writer-wins.** Merge `approved` and `revoked` as unions, with `revoked` winning. The higher `keyVersion` wins the key. A revoked public key is never approved again; the person sends a new request. **(addressed in mergeApprovalState)**
+- **Two devices can undo a revocation.** Both can create the same `keyVersion`, or the winning key may come from a device that had not seen a revocation and granted it to that person. In either case, rotate again after the merge. **(addressed — merge marks rotationPending)**
+- **The vCard `SOURCE` field** (`canonicalUrl`) has no key, so it opens the key entry screen. Approval cards need `&invite=1` there. **(addressed — all canonicalUrl call sites pass the invite flag for approval cards)**
+- **Backups hold other people's names.** The access lists go into the backup file, which is plain JSON today. Encrypt backups with a passphrase before release. **(still open)**
+- **Links with a key are built in several places:** `buildShareUrl`, `buildDownloadUrl`, the compact and split fields in `openShareModal`, and the QR code. Approval cards show only the invite link and its QR code. **(addressed — shareOutputForCard)**
+- **Pairing sends the card key** (`beginPairStart`, `confirmPairJoin`). Hide approval cards from the pairing card picker until pairing can create a grant instead. **(addressed — both directions create grants inside the handshake; the card key is never sent for approval cards)**
+- **The in-app contact viewer expects a key.** `card.js` auto-saves links, and `app.js` asks for a key when one is missing. Do not auto-save invite links until the viewer handles them. **(addressed — showCardViewScreen handles invite links via grant flow, no auto-save)**
+- **Approval recovery must not require `#key`.** It recovers the signing key with the recovery passphrase, then reads the current AES key and approved/revoked lists from owner state. **(addressed)**
+- **Interrupted rotations** persist as `rotationPending` in backups and sync. A retry reuses the pending key/version unless merge conflict requires a fresh key. **(addressed)**
+- **Card identity.** Require a new key pair for approval cards, not an imported personal `nsec`. **(addressed)**
 
 ## Prerequisite: detect failed publishes (done)
 
@@ -225,7 +246,7 @@ Revocation must not claim success when nothing was published. Link-mode key rota
 | 1 | New approval cards: request, codes, approve, read. Backup and restore keep the fields. Pairing remains unavailable | A second browser reads the card only after approval, also after the owner restores a backup | implemented — `public/approval.js`, kinds 36352–36354 in `public/nostr.js`, invite flow in `public/card.js`, access panel in `public/app.js`, covered by `tests/security-tests.js` and `tools/smoke-approval.mjs`. Browser-UI pass still pending |
 | 2 | Revoke and rotate, merge rules | A revoked browser cannot read the next update; others can | implemented — ordered, retryable publication; sync merge marks stale/conflicting revocations for another rotation; covered by `tests/security-tests.js` and `tools/smoke-approval.mjs` |
 | 3 | Owner state event, recovery, two owner devices | Recovery with invite link and passphrase restores the approved list | implemented — keyless invite recovery restores the owner key, current card key and access lists from verified relay events; covered by `tools/smoke-approval.mjs` |
-| 4 | Switch existing cards, in-app contacts, in-person pairing as approval | Pairing creates a grant without sending the card key | proposal |
+| 4 | Switch existing cards, in-app contacts, in-person pairing as approval | Pairing creates a grant without sending the card key | implemented — switch-to-approval flow in `public/app.js` (warn, rotate key, set mode, publish owner state); inline viewer resolves invite links via grant flow; pairing shows approval cards and exchanges grants in both directions inside the handshake. Browser-UI pass still pending |
 
 Release to real users after step 2.
 

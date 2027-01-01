@@ -353,6 +353,211 @@ async function testApprovalShareOutput() {
     outLink.mode === 'link' && outLink.url.endsWith('#SECRET-AES-KEY'));
 }
 
+async function testApprovalUiFlows() {
+  const { readFile } = await import('node:fs/promises');
+  const { createContext, runInContext } = await import('node:vm');
+  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const functionSource = name => {
+    const start = source.search(new RegExp(`(?:async )?function ${name}\\(`));
+    if (start < 0) throw new Error(`Missing app function: ${name}`);
+    return source.slice(start, source.indexOf('\n}', start) + 2);
+  };
+  const elements = new Map();
+  const element = id => {
+    if (!elements.has(id)) elements.set(id, {
+      textContent: '', className: '', disabled: false,
+      classList: { add() {}, remove() {} },
+      appendChild(child) { this.child = child; },
+      remove() { elements.delete(id); },
+      addEventListener(_event, handler) { this.handler = handler; },
+    });
+    return elements.get(id);
+  };
+  const cards = [{ id: 'a', key: 'old', npub: 'owner', nsec: '00', relays: ['relay'] },
+    { id: 'b', key: 'other', npub: 'other-owner', nsec: '11', relays: ['relay'] }];
+  const newFragment = 'n'.repeat(43);
+  const offeredPub = 'ab'.repeat(32);
+  const data = new Map([['fields:a', { fn: 'Alice' }], ['trust:x', 1], ['lang', 'sv']]);
+  let confirm = true, stateOk = false, cardOk = true, relayDown = true, existingGrant = null;
+  let keys = 0, connections = [], cleanups = 0, renders = [], savedLinks = 0, syncPushes = 0;
+  let ownerPayload, remoteOwnerState = null, grantPayload, answer, publishOrder = [];
+  const context = createContext({
+    activeCardId: 'a', accessModalCardId: null, pairStartState: null, CARD_KIND: 1,
+    document: { getElementById: element, createElement: () => ({}) },
+    URL, Date, Math, JSON, Array,
+    t: key => key, reportError() {},
+    localStorage: {
+      getItem: k => (data.has(k) ? JSON.stringify(data.get(k)) : null),
+      setItem: (k, v) => data.set(k, JSON.parse(v)),
+      removeItem: k => data.delete(k),
+      key: i => [...data.keys()][i],
+      get length() { return data.size; },
+    },
+    STORAGE_KEYS: { fields: id => `fields:${id}`, trust: id => `trust:${id}`, relayStatus: id => `status:${id}`, requests: 'requests' },
+    readJson: (key, fallback) => (data.has(key) ? data.get(key) : fallback),
+    writeJson: (key, value) => data.set(key, value),
+    getCard: id => cards.find(card => card.id === id),
+    mutateCard: (id, mutate) => { const card = cards.find(c => c.id === id); if (card) mutate(card); return card; },
+    generateKey: async () => { context.activeCardId = 'b'; return 'new-key'; },
+    keyToFragment: async () => newFragment,
+    generateKeypair: () => { keys++; return { nsec: `nsec${keys}`, npub: `pub-of-nsec${keys}` }; },
+    derivePublicKey: nsec => `pub-of-${nsec}`,
+    openConfirmModal: async () => confirm,
+    showModeButtons() {}, renderApprovedList() {},
+    pushSyncSnapshot: async () => { syncPushes++; },
+    fetchOwnerState: async () => remoteOwnerState,
+    fetchCard: async () => ({ created_at: 10 }),
+    fetchGrant: async () => existingGrant,
+    nextRotationTimestamp: async previous => previous + 1,
+    hexToBytes: value => value,
+    bytesToHex: value => value,
+    importCardKey: async key => key,
+    fragmentToKey: async key => key,
+    encryptVCard: async (_text, key) => key,
+    buildVCard: fields => fields.fn,
+    canonicalUrl: () => 'invite-url',
+    approval: {
+      PAYLOAD_VERSION: 1,
+      conversationKeyFor: () => 'conversation',
+      grantTag: async () => 'grant-tag',
+      encryptPayload: (_key, payload) => payload,
+      decryptPayload: (_key, payload) => payload,
+      approvalFieldsFromBackup: payload => payload,
+      mergeApprovalState: (local, remote) => ({ ...local, ...remote }),
+    },
+    publishOwnerState: async (_relays, _nsec, id, payload) => {
+      publishOrder.push('state'); ownerPayload = payload;
+      if (id !== 'a' || !cards[0].rotationPending || cards[0].key !== newFragment) {
+        throw new Error('key was not durably stored before publication');
+      }
+      if (stateOk) remoteOwnerState = { content: payload, created_at: 11 };
+      return [{ ok: stateOk }];
+    },
+    publishCard: async (_relays, _nsec, id) => {
+      publishOrder.push('card');
+      if (id !== 'a') throw new Error('wrong card');
+      return [{ ok: cardOk }];
+    },
+    getTrust: () => false, setTrust() {},
+    autoSaveLink: () => { savedLinks++; },
+    renderCvCard: (_fields, _text, trusted) => renders.push(trusted),
+    naddrDecode: () => ({ kind: 1, pubkey: 'peer', identifier: 'peer-id', relays: ['relay'] }),
+    isValidRelayUrl: () => true,
+    upsertConnection: peer => { connections.push(peer); },
+    stopPairStartPolling: () => { context.pairStartState = null; },
+    cleanupPairing: async () => { cleanups++; },
+    DEFAULT_RELAYS: ['relay'], go() {},
+    ensureCardPublished: async () => true,
+    naddrEncode: () => 'my-naddr',
+    publishPairingPayload: async (_r, _n, _k, _slot, payload) => { answer = payload; return [{ ok: true }]; },
+    recoverApprovalState: async () => {
+      if (relayDown) throw new Error('relay unreachable');
+      if (!remoteOwnerState) throw Object.assign(new Error('none'), { code: 'no-owner-state' });
+      return { mode: 'approval', key: newFragment, keyVersion: 1, approved: [], revoked: [] };
+    },
+    publishGrant: async (_r, _n, _t, payload) => { publishOrder.push('grant'); grantPayload = payload; return [{ ok: true }]; },
+  });
+  for (const name of ['setRotationStatus', 'runApprovalRotation', 'publishPendingApprovalRotation',
+    'storeRequesterKey', 'confirmPersonalDevice', 'ensurePairingRequester', 'showCvTrustGate',
+    'completePairStart', 'confirmPairJoin', 'showPairJoinError', 'createPairingGrant',
+    'publishApprovalGrant', 'isValidPeerPayload', 'connectionFromBackup', 'clearRecipientAccess']) {
+    runInContext(functionSource(name), context);
+  }
+  const start = source.indexOf("document.getElementById('btn-switch-mode').addEventListener");
+  const end = source.indexOf("document.getElementById('btn-rotate-key').addEventListener", start);
+  runInContext(source.slice(start, end), context);
+
+  await element('btn-switch-mode').handler();
+  check('switch with an unreadable relay leaves the card in link mode',
+    cards[0].mode === undefined && cards[0].key === 'old' && publishOrder.length === 0);
+
+  relayDown = false; context.activeCardId = 'a';
+  await element('btn-switch-mode').handler();
+  check('switch binds the original card despite navigation during key generation',
+    cards[0].mode === 'approval' && cards[1].key === 'other' && cards[1].mode === undefined);
+  check('failed initial owner state leaves a durable retry key and does not publish the card',
+    cards[0].key === newFragment && !!cards[0].rotationPending && publishOrder.join() === 'state');
+  stateOk = true; cardOk = false;
+  check('failed switch card publication remains pending', !(await context.runApprovalRotation('a')) && !!cards[0].rotationPending);
+  cardOk = true;
+  check('switch retry reuses the key after owner state succeeded but the card failed',
+    await context.runApprovalRotation('a') && !cards[0].rotationPending && cards[0].key === newFragment);
+  check('switch owner state includes the recovery card ID', ownerPayload.cardId === 'a');
+
+  // A switch that succeeds first time must reach other devices.
+  remoteOwnerState = null; syncPushes = 0;
+  Object.assign(cards[0], { mode: undefined, key: 'old' });
+  context.activeCardId = 'a';
+  await element('btn-switch-mode').handler();
+  check('first-time switch pushes the sync snapshot after publishing', !cards[0].rotationPending && syncPushes === 2);
+
+  // Owner state already on the relays: another device switched this card.
+  Object.assign(cards[0], { mode: undefined, key: 'old', keyVersion: undefined });
+  context.activeCardId = 'a';
+  await element('btn-switch-mode').handler();
+  check('switching an already switched card rotates from the existing owner state',
+    cards[0].mode === 'approval' && cards[0].keyVersion === 2 && !cards[0].rotationPending);
+
+  const decoded = { pubkey: 'peer', identifier: 'peer-id', relays: ['relay'] };
+  confirm = false;
+  check('public-device pairing cancellation stores no requester key',
+    await context.ensurePairingRequester(decoded, 'naddr', 'Alice') === null && !data.has('requests'));
+  await context.confirmPairJoin({}, { mode: 'approval', naddr: 'peer' }, cards[1]);
+  check('join cancellation publishes no response and saves no connection',
+    answer === undefined && connections.length === 0);
+  confirm = true;
+  const first = await context.ensurePairingRequester(decoded, 'naddr', 'Alice');
+  existingGrant = { content: 'sealed' };
+  const reused = await context.ensurePairingRequester(decoded, 'naddr', 'Alice');
+  existingGrant = { content: '' };
+  const replaced = await context.ensurePairingRequester(decoded, 'naddr', 'Alice');
+  check('pairing reuses a key with access and replaces a revoked one',
+    reused.npub === first.npub && replaced.npub !== first.npub);
+
+  context.showCvTrustGate('peer:peer-id', { fn: 'Alice' }, 'vcard', 'https://nostcard.test/card?invite=1', 1);
+  element('cv-btn-public').onclick();
+  check('invite viewer public choice uses auto-clearing public render and saves no link',
+    renders.at(-1) === false && savedLinks === 0);
+  element('cv-btn-trusted').onclick();
+  check('trusted invite viewer also does not auto-save the invite link', savedLinks === 0);
+
+  // Pairing must record recovery state before issuing a grant.
+  context.publishOwnerState = async (_r, _n, _id, payload) => {
+    publishOrder.push('state'); ownerPayload = payload; return [{ ok: stateOk }];
+  };
+  const linkOffer = { naddr: 'peer', key: 'k'.repeat(43), requesterNpub: offeredPub };
+  publishOrder = []; stateOk = false; answer = undefined;
+  await context.confirmPairJoin({}, linkOffer, cards[0]);
+  check('rejected owner state stops the join before any grant or answer',
+    publishOrder.join() === 'state' && answer === undefined && connections.length === 0);
+  publishOrder = []; stateOk = true;
+  await context.confirmPairJoin({}, linkOffer, cards[0]);
+  check('approval joiner grants the offered key before answering, without sending the card key',
+    publishOrder.join() === 'state,grant' && ownerPayload.cardId === 'a' && grantPayload.cardId === 'a'
+      && ownerPayload.approved.some(entry => entry.pub === offeredPub)
+      && answer.grantedNpub === offeredPub && !('key' in answer));
+
+  data.delete('requests'); connections = [];
+  const pairing = { pairNsec: 'pair-key', card: cards[1], requester: { nsec: 'offer-nsec', npub: offeredPub } };
+  context.pairStartState = pairing;
+  await context.completePairStart(pairing, { mode: 'approval', naddr: 'peer' });
+  check('starter stays incomplete when the approval joiner granted nothing',
+    connections.length === 0 && !data.has('requests') && !!element('pair-start-status').child);
+  await context.completePairStart(pairing, { mode: 'approval', naddr: 'peer', grantedNpub: offeredPub });
+  check('starter stores the granted offer key and completes without an access request',
+    data.get('requests')['peer:peer-id'].nsec === 'offer-nsec' && connections.length === 1 && cleanups === 1);
+
+  const imported = context.connectionFromBackup({ id: 'c1', peerNaddr: 'peer', peerKey: null, peerMode: 'approval' });
+  check('restore keeps approval connections and still requires a key for link connections',
+    imported?.peerMode === 'approval' && imported.peerKey === null
+      && context.connectionFromBackup({ id: 'c2', peerNaddr: 'peer', peerKey: null }) === null);
+
+  data.set('trust:y', 1);
+  context.clearRecipientAccess();
+  check('logout removes requester keys and trust flags only',
+    !data.has('requests') && !data.has('trust:x') && !data.has('trust:y') && data.has('lang'));
+}
+
 // ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
@@ -368,6 +573,7 @@ await testGrantEncryption();
 await testApprovalEventValidation();
 await testApprovalBackupAndMerge();
 await testApprovalShareOutput();
+await testApprovalUiFlows();
 
 const failed = results.filter(r => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} passed`);

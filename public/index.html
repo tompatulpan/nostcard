@@ -221,6 +221,10 @@
             <button id="btn-rotate-key" class="btn btn-ghost btn-lg" style="width:100%" data-i18n="share.btn.rotate" data-i18n-title="share.btn.rotate.title" title="Generate a new encryption key — all previous share links will stop working">🔄 Rotate key</button>
           </div>
 
+          <div id="switch-mode-row" style="margin-top:12px">
+            <button id="btn-switch-mode" class="btn btn-ghost btn-lg hidden" style="width:100%" data-i18n="share.btn.switchMode" data-i18n-title="share.btn.switchMode.title" title="Convert this card to approval mode — share links no longer contain the key">🔐 Switch to approval mode</button>
+          </div>
+
           <div style="margin-top:12px">
             <button id="btn-access-requests" class="btn btn-ghost btn-lg hidden" style="width:100%" data-i18n="access.btn.open">✉️ Access requests</button>
           </div>
@@ -615,6 +619,7 @@
 
         <div id="pair-start-pick">
           <p class="muted" data-i18n="pair.start.pick.body">Choose which card to share when they scan this code.</p>
+          <p id="pair-start-pick-status" class="status-msg"></p>
           <div id="pair-start-card-list" class="cards-list"></div>
         </div>
 
@@ -667,7 +672,7 @@
 
         <div id="pair-join-error" class="hidden">
           <div class="error-icon">⛔</div>
-          <h3 data-i18n="pair.join.error.title">Invalid or expired code</h3>
+          <h3 id="pair-join-error-title" data-i18n="pair.join.error.title">Invalid or expired code</h3>
           <p class="muted" id="pair-join-error-detail"></p>
         </div>
       </div>

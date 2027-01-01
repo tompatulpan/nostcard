@@ -32,7 +32,7 @@
 
 import { generateKey, encryptVCard, decryptVCard, keyToFragment, fragmentToKey, importCardKey, generateRandom } from './crypto.js';
 import { buildVCard, parseVCard } from './vcard.js';
-import { generateKeypair, derivePublicKey, parseSecretKey, publishCard, fetchCard, fetchOwnerState, deleteCardVerified, naddrEncode, naddrDecode, npubEncode, sameCardAddress, isValidRelayUrl, DEFAULT_RELAYS, CARD_KIND, fetchRequests, publishGrant, publishOwnerState } from './nostr.js';
+import { generateKeypair, derivePublicKey, parseSecretKey, publishCard, fetchCard, fetchOwnerState, fetchGrant, deleteCardVerified, naddrEncode, naddrDecode, npubEncode, sameCardAddress, isValidRelayUrl, DEFAULT_RELAYS, CARD_KIND, fetchRequests, publishGrant, publishOwnerState } from './nostr.js';
 import * as approval from './approval.js';
 import { initI18n, t, setLang, getCurrentLang, applyTranslations, formatDate } from './i18n.js';
 import { generateSyncPassphrase, deriveSyncIdentity, isValidSyncPassphrase, pushSyncData, pullSyncData, deleteSyncData } from './sync.js';
@@ -434,6 +434,15 @@ function viewCardFromList(card) {
 // Editor — open
 // ---------------------------------------------------------------------------
 
+/** Approval cards show the access panel; link cards show switch, recovery and privacy check. */
+function showModeButtons(card) {
+  const isApproval = card?.mode === 'approval';
+  document.getElementById('btn-access-requests').classList.toggle('hidden', !isApproval);
+  document.getElementById('btn-recovery').classList.toggle('hidden', isApproval);
+  document.getElementById('btn-verify-privacy').classList.toggle('hidden', isApproval);
+  document.getElementById('btn-switch-mode').classList.toggle('hidden', isApproval);
+}
+
 async function openEditor(id) {
   activeCardId = id;
   showEditor();
@@ -456,12 +465,8 @@ async function openEditor(id) {
     }
   }
 
-  // Pairing hides approval-mode cards until it can create grants instead of
-  // sending the card key (build step 4).
-  const isApproval = cardForName?.mode === 'approval';
-  document.getElementById('btn-access-requests').classList.toggle('hidden', !isApproval);
-  document.getElementById('btn-recovery').classList.toggle('hidden', isApproval);
-  document.getElementById('btn-verify-privacy').classList.toggle('hidden', isApproval);
+  showModeButtons(cardForName);
+  if (cardForName?.rotationPending) setRotationStatus(id, t('access.status.rotationPendingGeneric'), true);
 
   // Fetch latest from relay ONLY if we have no cached fields yet.
   // This prevents overwriting local edits (e.g., addresses) with potentially stale relay data.
@@ -1026,7 +1031,7 @@ async function saveCard() {
   const card = getCard(activeCardId);
   if (!card) return;
   if (card.mode === 'approval' && card.rotationPending) {
-    status.textContent = t('access.status.rotationPending');
+    status.textContent = t('access.status.rotationPendingGeneric');
     status.className = 'status-msg error';
     return;
   }
@@ -1177,6 +1182,69 @@ document.getElementById('btn-delete-card').addEventListener('click', async () =>
 // ---------------------------------------------------------------------------
 // Key rotation
 // ---------------------------------------------------------------------------
+
+document.getElementById('btn-switch-mode').addEventListener('click', async () => {
+  const cardId = activeCardId;
+  if (!cardId) return;
+  const card = getCard(cardId);
+  if (!card || card.mode === 'approval') return;
+
+  // Warn: switching to approval mode invalidates all existing share links,
+  // saved links, and paired connections. Switching back is not supported.
+  if (!(await openConfirmModal({
+    title:        t('dialog.confirm.generic.title'),
+    body:         t('dialog.switchMode.confirm', { label: card.label }),
+    confirmLabel: t('share.btn.switchMode'),
+    okClass:      'btn btn-primary',
+  }))) return;
+  if (activeCardId !== cardId || getCard(cardId)?.mode === 'approval') return;
+
+  const btn    = document.getElementById('btn-switch-mode');
+  const status = document.getElementById('save-status');
+  btn.disabled = true;
+  status.textContent = t('status.switchingMode');
+  status.className   = 'status-msg';
+
+  try {
+    const fields = readJson(STORAGE_KEYS.fields(cardId), null);
+    if (!fields || typeof fields !== 'object') throw new Error(t('status.rotate.no.fields'));
+
+    // Read before changing anything: if a relay can't be read, the card must
+    // stay in link mode. State already there means another device switched
+    // this card — keep its access lists and rotate from it.
+    let remote = null;
+    try {
+      remote = await recoverApprovalState(card.relays, card.npub, cardId, hexToBytes(card.nsec));
+    } catch (err) {
+      if (err.code !== 'no-owner-state') throw err;
+    }
+    const newKeyFrag = await keyToFragment(await generateKey());
+    const state = remote || {
+      mode: 'approval', key: newKeyFrag, keyVersion: 1,
+      approved: [], revoked: [], ignored: [],
+    };
+    // Save the key and retry record before any relay can accept new ciphertext.
+    const stored = mutateCard(cardId, current => Object.assign(current, state, {
+      rotationPending: {
+        keyVersion: state.keyVersion, revokedPub: null, needsFreshKey: !!remote,
+        startedAt: new Date().toISOString(),
+      },
+    }));
+    if (!stored) throw new Error(t('access.status.rotationFailed', { error: 'card not found' }));
+    localStorage.removeItem(STORAGE_KEYS.trust(cardId));
+    localStorage.removeItem(STORAGE_KEYS.trust(`${card.npub}:${cardId}`));
+    const completed = await runApprovalRotation(cardId);
+    if (completed) setRotationStatus(cardId, t('status.switchedMode'));
+  } catch (err) {
+    reportError(err, 'app.switch-mode');
+    setRotationStatus(cardId, t('status.switchMode.failed', { error: err.message }), true);
+  } finally {
+    btn.disabled = false;
+    // Not openEditor(): it would replace the error shown above.
+    const current = getCard(cardId);
+    if (activeCardId === cardId && current) showModeButtons(current);
+  }
+});
 
 document.getElementById('btn-rotate-key').addEventListener('click', async () => {
   // In link mode, rotation breaks already-paired contacts and shared links
@@ -1492,8 +1560,10 @@ function renderApprovedList(card) {
 
 function setRotationStatus(cardId, message, isError = false) {
   const status = document.getElementById('save-status');
-  status.textContent = message;
-  status.className = isError ? 'status-msg error' : 'status-msg';
+  if (activeCardId === cardId) {
+    status.textContent = message;
+    status.className = isError ? 'status-msg error' : 'status-msg';
+  }
   if (accessModalCardId === cardId) setAccessStatus(message, isError);
 }
 
@@ -1534,6 +1604,22 @@ async function runApprovalRotation(cardId, revokePub = null, triggerButton = nul
     setRotationStatus(cardId, t('access.status.fetchingState'));
 
     const latestState = await fetchOwnerState(card.relays, card.npub, card.id);
+    // A mode switch can be interrupted before its first owner state exists.
+    // Reuse its durable key rather than treating this as a new rotation.
+    if (!latestState && card.rotationPending?.keyVersion === 1
+        && card.keyVersion === 1 && !card.rotationPending.needsFreshKey) {
+      const event = await fetchCard(card.relays, card.npub, card.id);
+      const fields = readJson(STORAGE_KEYS.fields(cardId), null);
+      if (!fields || typeof fields !== 'object') throw new Error(t('status.rotate.no.fields'));
+      pushSyncSnapshot().catch(err => reportError(err, 'app.sync-push-after-switch-start'));
+      await publishPendingApprovalRotation(card, event?.created_at || 0, fields);
+      const switched = mutateCard(cardId, current => { delete current.rotationPending; });
+      if (!switched) throw new Error(t('access.status.rotationFailed', { error: 'card not found' }));
+      renderApprovedList(switched);
+      setRotationStatus(cardId, t('access.status.rotationComplete'));
+      pushSyncSnapshot().catch(err => reportError(err, 'app.sync-push-after-switch'));
+      return true;
+    }
     if (!latestState) throw new Error(t('access.status.ownerStateMissing'));
 
     const nsecBytes = hexToBytes(card.nsec);
@@ -1704,7 +1790,7 @@ async function publishPendingApprovalRotation(card, previousCreatedAt, fields) {
   }
 }
 
-async function publishApprovalGrant(card, pubkey, conversationKey) {
+async function publishApprovalGrant(card, pubkey, conversationKey, { stateFirst = false, createdAt } = {}) {
   const nsecBytes = hexToBytes(card.nsec);
   const tag = await approval.grantTag(conversationKey, card.id);
   const content = approval.encryptPayload(conversationKey, {
@@ -1713,8 +1799,6 @@ async function publishApprovalGrant(card, pubkey, conversationKey) {
     key: card.key,
     keyVersion: card.keyVersion || 1,
   });
-  const grantResults = await publishGrant(card.relays, nsecBytes, tag, content);
-
   const selfCk = approval.conversationKeyFor(nsecBytes, card.npub);
   const stateContent = approval.encryptPayload(selfCk, {
     v: approval.PAYLOAD_VERSION,
@@ -1724,10 +1808,17 @@ async function publishApprovalGrant(card, pubkey, conversationKey) {
     approved: card.approved || [],
     revoked: card.revoked || [],
   });
-  const stateResults = await publishOwnerState(card.relays, nsecBytes, card.id, stateContent);
+  let grantResults;
+  if (!stateFirst) grantResults = await publishGrant(card.relays, nsecBytes, tag, content, createdAt);
+  const stateResults = await publishOwnerState(card.relays, nsecBytes, card.id, stateContent, createdAt);
+  const stateOk = stateResults.some(result => result.ok);
+  if (stateFirst) {
+    if (!stateOk) return { grantOk: false, stateOk: false };
+    grantResults = await publishGrant(card.relays, nsecBytes, tag, content, createdAt);
+  }
   return {
     grantOk: grantResults.some(result => result.ok),
-    stateOk: stateResults.some(result => result.ok),
+    stateOk,
   };
 }
 
@@ -1990,8 +2081,9 @@ async function showCardViewScreen(url, mode) {
   const urlObj  = new URL(url);
   const naddr   = urlObj.searchParams.get('naddr');
   const fragment = urlObj.hash.slice(1);
+  const isInvite = urlObj.searchParams.get('invite') === '1';
 
-  if (!naddr || !fragment) {
+  if (!naddr || (!fragment && !isInvite)) {
     showCvError(t('error.invalidLink.title'), t('error.invalidLink.missingParams'));
     return;
   }
@@ -2015,9 +2107,54 @@ async function showCardViewScreen(url, mode) {
   }
 
   let aesKey;
-  try { aesKey = await fragmentToKey(fragment); } catch {
-    showCvError(t('error.invalidKey.title'), t('error.invalidKey.detail'));
-    return;
+  if (isInvite && mode === 'owner-preview') {
+    const ownCard = getCards().find(card => card.npub === pubkey && card.id === cardId);
+    if (!ownCard) {
+      showCvError(t('error.invalidKey.title'), t('error.invalidKey.detail'));
+      return;
+    }
+    try { aesKey = await fragmentToKey(ownCard.key); } catch {
+      showCvError(t('error.invalidKey.title'), t('error.invalidKey.detail'));
+      return;
+    }
+  } else if (isInvite) {
+    // Approval-mode invite link: no key in the URL. Look up the local request
+    // key, fetch the grant, and decrypt the AES key from it (same flow as
+    // card.js openWithGrant). The key never appears in the address bar.
+    const requests = readJson(STORAGE_KEYS.requests, {});
+    const saved = requests[`${pubkey}:${cardId}`];
+    if (!saved || typeof saved.nsec !== 'string') {
+      showCvError(t('cv.error.invite.noRequest.title'), t('cv.error.invite.noRequest.detail'), false, url);
+      return;
+    }
+    try {
+      const nsec = hexToBytes(saved.nsec);
+      const ck = approval.conversationKeyFor(nsec, pubkey);
+      const tag = await approval.grantTag(ck, cardId);
+      const grant = await fetchGrant(relays, pubkey, tag);
+      if (!grant) {
+        showCvError(t('cv.error.invite.waiting.title'), t('cv.error.invite.waiting.detail'), true, url);
+        return;
+      }
+      if (grant.content === '') {
+        showCvError(t('cv.error.invite.revoked.title'), t('cv.error.invite.revoked.detail'), false, url);
+        return;
+      }
+      const payload = approval.decryptPayload(ck, grant.content);
+      if (!payload || payload.cardId !== cardId || typeof payload.key !== 'string') {
+        showCvError(t('cv.error.invite.grantInvalid.title'), t('cv.error.invite.grantInvalid.detail'), true);
+        return;
+      }
+      aesKey = await fragmentToKey(payload.key);
+    } catch {
+      showCvError(t('cv.error.invite.grantInvalid.title'), t('cv.error.invite.grantInvalid.detail'), true);
+      return;
+    }
+  } else {
+    try { aesKey = await fragmentToKey(fragment); } catch {
+      showCvError(t('error.invalidKey.title'), t('error.invalidKey.detail'));
+      return;
+    }
   }
 
   let event;
@@ -2046,10 +2183,22 @@ async function showCardViewScreen(url, mode) {
   }
 }
 
-function showCvError(title, detail, retryable = false) {
+function showCvError(title, detail, retryable = false, inviteUrl = null) {
   document.getElementById('cv-screen-loading').classList.add('hidden');
   document.getElementById('cv-error-title').textContent  = title;
   document.getElementById('cv-error-detail').textContent = detail;
+
+  // The invite page can request access and shows the verification words.
+  document.getElementById('cv-btn-invite-page')?.remove();
+  if (inviteUrl) {
+    const btn = document.createElement('button');
+    btn.id        = 'cv-btn-invite-page';
+    btn.className = 'btn btn-primary';
+    btn.style.cssText = 'margin-top:1rem;margin-right:8px';
+    btn.textContent = t('cv.error.invite.open');
+    btn.addEventListener('click', () => location.assign(inviteUrl));
+    document.getElementById('cv-btn-back-error').insertAdjacentElement('beforebegin', btn);
+  }
 
   // Relay flakiness is the usual cause of the retryable errors — offer a retry
   // instead of a dead end (mirrors the retry button on card.html).
@@ -2072,8 +2221,9 @@ let cvLastLoad = null;
 
 function showCvTrustGate(trustId, fields, vcardText, shareUrl, eventCreatedAt) {
   const relayTs = eventCreatedAt ? new Date(eventCreatedAt * 1000).toISOString() : new Date().toISOString();
+  const isInvite = new URL(shareUrl).searchParams.get('invite') === '1';
   if (getTrust(trustId)) {
-    autoSaveLink(shareUrl, fields.fn, relayTs);
+    if (!isInvite) autoSaveLink(shareUrl, fields.fn, relayTs);
     renderCvCard(fields, vcardText, true, false);
     return;
   }
@@ -2082,7 +2232,7 @@ function showCvTrustGate(trustId, fields, vcardText, shareUrl, eventCreatedAt) {
 
   document.getElementById('cv-btn-trusted').onclick = () => {
     setTrust(trustId);
-    autoSaveLink(shareUrl, fields.fn, relayTs);
+    if (!isInvite) autoSaveLink(shareUrl, fields.fn, relayTs);
     document.getElementById('cv-screen-trust').classList.add('hidden');
     renderCvCard(fields, vcardText, true, false);
   };
@@ -2148,7 +2298,8 @@ function renderCvCard(fields, vcardText, trusted, ownerPreview) {
   }
 
   const saveLinkBtn = document.getElementById('cv-btn-save-link');
-  if (trusted && !ownerPreview) {
+  const isInviteView = cvLastLoad?.url && new URL(cvLastLoad.url).searchParams.get('invite') === '1';
+  if (trusted && !ownerPreview && !isInviteView) {
     saveLinkBtn.classList.remove('hidden');
     saveLinkBtn.textContent = t('cv.btn.save.link.done');
     saveLinkBtn.disabled    = true;
@@ -2158,10 +2309,12 @@ function renderCvCard(fields, vcardText, trusted, ownerPreview) {
   // otherwise lives only in localStorage; this box lets the user re-share or
   // re-send it. Owner preview has the Share modal instead; public mode keeps
   // the box hidden, consistent with "nothing is saved on this device".
+  // Invite links are never shown: they carry no secret and are identical for
+  // everyone — copying one would not grant access.
   const copyBox = document.getElementById('cv-copy-link-box');
   if (copyBox) {
     copyBox.classList.add('hidden');
-    if (trusted && !ownerPreview && cvLastLoad?.url) {
+    if (trusted && !ownerPreview && !isInviteView && cvLastLoad?.url) {
       copyBox.classList.remove('hidden');
       document.getElementById('cv-card-full-url').value = cvLastLoad.url;
       document.getElementById('cv-btn-copy-full-url').onclick = async () => {
@@ -2383,6 +2536,7 @@ document.getElementById('btn-clear-all').addEventListener('click', async () => {
   for (const c of getConnections()) {
     localStorage.removeItem(STORAGE_KEYS.connectionFields(c.id));
   }
+  clearRecipientAccess();
   localStorage.removeItem(STORAGE_KEYS.cards);
   localStorage.removeItem(STORAGE_KEYS.savedLinks);
   localStorage.removeItem(STORAGE_KEYS.connections);
@@ -2391,6 +2545,16 @@ document.getElementById('btn-clear-all').addEventListener('click', async () => {
   activeCardId = null;
   location.reload();
 });
+
+/** Forget access to other people's cards: requester keys and device-trust flags. */
+function clearRecipientAccess() {
+  localStorage.removeItem(STORAGE_KEYS.requests);
+  const trustPrefix = STORAGE_KEYS.trust('');
+  const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i));
+  for (const key of keys) {
+    if (key.startsWith(trustPrefix)) localStorage.removeItem(key);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Advanced menu (Sync, Backup, Restore, Log out)
@@ -2674,7 +2838,26 @@ async function refreshConnections(connections) {
       if (relays.length === 0) continue;
       const event     = await fetchCard(relays, decoded.pubkey, decoded.identifier);
       if (!event) continue;
-      const aesKey    = await fragmentToKey(conn.peerKey);
+
+      let aesKey;
+      if (conn.peerMode === 'approval' || !conn.peerKey) {
+        // Approval-mode connection: resolve the AES key from the grant using
+        // the local request key (same flow as the inline viewer).
+        const requests = readJson(STORAGE_KEYS.requests, {});
+        const saved = requests[`${decoded.pubkey}:${decoded.identifier}`];
+        if (!saved || typeof saved.nsec !== 'string') continue;
+        const nsec = hexToBytes(saved.nsec);
+        const ck = approval.conversationKeyFor(nsec, decoded.pubkey);
+        const tag = await approval.grantTag(ck, decoded.identifier);
+        const grant = await fetchGrant(relays, decoded.pubkey, tag);
+        if (!grant || grant.content === '') continue;
+        const payload = approval.decryptPayload(ck, grant.content);
+        if (!payload || typeof payload.key !== 'string') continue;
+        aesKey = await fragmentToKey(payload.key);
+      } else {
+        aesKey = await fragmentToKey(conn.peerKey);
+      }
+
       const vcardText = await decryptVCard(event.content, aesKey);
       const fields    = parseVCard(vcardText);
       saveConnectionFields(conn.id, fields);
@@ -2707,8 +2890,16 @@ async function refreshConnections(connections) {
 }
 
 function viewConnection(conn) {
-  const url = `${location.origin}${CARD_PATH}?naddr=${encodeURIComponent(conn.peerNaddr)}#${encodeURIComponent(conn.peerKey)}`;
   cvReturnRoute = '/saved';
+  if (conn.peerMode === 'approval' || !conn.peerKey) {
+    // Approval-mode connection: no key stored. Open via the invite URL —
+    // showCardViewScreen resolves the AES key from the grant using the local
+    // request key in e2e:requests.
+    const url = `${location.origin}${CARD_PATH}?naddr=${encodeURIComponent(conn.peerNaddr)}&invite=1`;
+    showCardViewScreen(url, 'saved-card');
+    return;
+  }
+  const url = `${location.origin}${CARD_PATH}?naddr=${encodeURIComponent(conn.peerNaddr)}#${encodeURIComponent(conn.peerKey)}`;
   showCardViewScreen(url, 'owner-preview');
 }
 
@@ -2725,22 +2916,24 @@ async function removeConnection(id) {
 }
 
 /** Render a compact list of the user's own cards with a "use this card" action.
- *  Approval-mode cards are hidden: pairing sends the card key
- *  (beginPairStart/confirmPairJoin), which would bypass approval — they stay
- *  hidden until pairing can create a grant instead (build step 4). */
+ *  Approval-mode cards are included: pairing creates a grant for the peer
+ *  instead of sending the card key (build step 4). */
 function renderCardPicker(container, onPick) {
   const all   = getCards();
-  const cards = all.filter(c => c.mode !== 'approval');
+  const cards = all;
   container.innerHTML = '';
   if (cards.length === 0) {
-    container.innerHTML = `<p class="muted">${htmlEscape(all.length ? t('pair.no.eligible') : t('cards.empty'))}</p>`;
+    container.innerHTML = `<p class="muted">${htmlEscape(t('cards.empty'))}</p>`;
     return;
   }
   for (const card of cards) {
     const row = document.createElement('div');
     row.className = 'card-list-row';
+    const modeBadge = card.mode === 'approval'
+      ? ` <span class="muted" style="font-size:0.85em">(${htmlEscape(t('pair.badge.approval'))})</span>`
+      : '';
     row.innerHTML = `
-      <div class="card-list-info"><span class="card-list-name">${htmlEscape(card.label)}</span></div>
+      <div class="card-list-info"><span class="card-list-name">${htmlEscape(card.label)}${modeBadge}</span></div>
       <div class="card-list-actions"><button class="btn btn-primary btn-sm">${htmlEscape(t('pair.btn.useCard'))}</button></div>
     `;
     row.querySelector('button').addEventListener('click', () => onPick(card));
@@ -2756,6 +2949,7 @@ function renderCardPicker(container, onPick) {
 function upsertConnection(peerPayload, myCardId) {
   const connections = getConnections();
   const peerLabel = String(peerPayload.label || 'Connection').slice(0, 100);
+  const peerMode = peerPayload.mode === 'approval' ? 'approval' : 'link';
   const idx = connections.findIndex(c => sameCardAddress(c.peerNaddr, peerPayload.naddr));
   const now = new Date().toISOString();
   if (idx >= 0) {
@@ -2763,7 +2957,8 @@ function upsertConnection(peerPayload, myCardId) {
       ...connections[idx],
       peerLabel: peerLabel,
       peerNaddr: peerPayload.naddr,
-      peerKey:   peerPayload.key,
+      peerKey:   peerMode === 'link' ? peerPayload.key : null,
+      peerMode,
       updatedAt: now,
     };
     saveConnections(connections);
@@ -2774,7 +2969,8 @@ function upsertConnection(peerPayload, myCardId) {
     id:        generateRandom(8),
     peerLabel,
     peerNaddr: peerPayload.naddr,
-    peerKey:   peerPayload.key,
+    peerKey:   peerMode === 'link' ? peerPayload.key : null,
+    peerMode,
     myCardId,
     pairedAt:  now,
     updatedAt: now,
@@ -2786,13 +2982,18 @@ function upsertConnection(peerPayload, myCardId) {
 
 /**
  * Validate a peer pairing payload before trusting it: the naddr must decode to a
- * card-kind address and the key must be exactly 32 base64url bytes — rejects
- * crafted payloads that could smuggle extra URL parameters or junk into storage.
+ * card-kind address and `requesterNpub`, the key to grant, must be 64-char hex.
+ * Link-mode payloads carry a `key` (exactly 32 base64url bytes). Approval-mode
+ * payloads carry `mode: 'approval'` and never the card's AES key.
  */
 function isValidPeerPayload(p) {
-  if (!p || typeof p.naddr !== 'string' || typeof p.key !== 'string') return false;
-  if (!/^[A-Za-z0-9_-]{43}$/.test(p.key)) return false;
-  try { return naddrDecode(p.naddr).kind === CARD_KIND; } catch { return false; }
+  if (!p || typeof p.naddr !== 'string') return false;
+  try { if (naddrDecode(p.naddr).kind !== CARD_KIND) return false; } catch { return false; }
+  if (p.requesterNpub !== undefined && !/^[0-9a-f]{64}$/i.test(p.requesterNpub)) return false;
+  if (p.mode === 'approval') return !('key' in p);
+  // Link-mode payload: key must be exactly 32 base64url bytes.
+  if (typeof p.key !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(p.key)) return false;
+  return true;
 }
 
 /**
@@ -2804,6 +3005,7 @@ function isValidPeerPayload(p) {
  * @returns {Promise<boolean>}
  */
 async function ensureCardPublished(card) {
+  if (card.rotationPending) return false;
   try {
     const event = await fetchCard(card.relays, card.npub, card.id);
     if (event) return true;
@@ -2827,6 +3029,98 @@ async function ensureCardPublished(card) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Pairing helpers for approval-mode cards (build step 4)
+// ---------------------------------------------------------------------------
+
+/**
+ * Save the local requester key for someone else's approval card, stored in
+ * e2e:requests under `<cardPubkey>:<cardId>`.
+ */
+function storeRequesterKey(decoded, naddr, name, nsec) {
+  const all = readJson(STORAGE_KEYS.requests, {});
+  all[`${decoded.pubkey}:${decoded.identifier}`] = {
+    nsec: bytesToHex(nsec), name: name || '', naddr, createdAt: new Date().toISOString(),
+  };
+  writeJson(STORAGE_KEYS.requests, all);
+}
+
+/** Approval access is only ever stored on a device the user calls their own. */
+async function confirmPersonalDevice(decoded) {
+  const trustId = `${decoded.pubkey}:${decoded.identifier}`;
+  if (getTrust(trustId)) return true;
+  const personal = await openConfirmModal({
+    title: t('dialog.confirm.generic.title'),
+    body: t('dialog.pair.personalDevice'),
+    confirmLabel: t('btn.accept'),
+    okClass: 'btn btn-primary',
+  });
+  if (personal) setTrust(trustId);
+  return personal;
+}
+
+/**
+ * Requester key for the joiner to send to the owner of an approval card.
+ * Reuses the stored key unless its access was removed — a revoked public key
+ * is never approved again, so pairing again needs a new one.
+ * Returns null when the device is not confirmed as personal.
+ */
+async function ensurePairingRequester(decoded, naddr, name) {
+  if (!(await confirmPersonalDevice(decoded))) return null;
+  const saved = readJson(STORAGE_KEYS.requests, {})[`${decoded.pubkey}:${decoded.identifier}`];
+  if (typeof saved?.nsec === 'string') {
+    const nsec = hexToBytes(saved.nsec);
+    const ck = approval.conversationKeyFor(nsec, decoded.pubkey);
+    const tag = await approval.grantTag(ck, decoded.identifier);
+    const relays = (decoded.relays || []).filter(isValidRelayUrl);
+    const grant = await fetchGrant(relays, decoded.pubkey, tag);
+    if (grant?.content !== '') return { nsec, npub: derivePublicKey(nsec) };
+  }
+  const requester = generateKeypair();
+  storeRequesterKey(decoded, naddr, name, requester.nsec);
+  return requester;
+}
+
+/**
+ * Create and publish a grant giving `requesterNpub` access to an approval
+ * card, and update the owner state to include them in the approved list.
+ * Called during in-person pairing — the owner visually confirms the person,
+ * so the six-word code verification is skipped.
+ *
+ * @returns {Promise<boolean>} true if both owner state and grant were accepted
+ */
+async function createPairingGrant(card, requesterNpub, requesterName) {
+  card = getCard(card.id);
+  if (!card || card.rotationPending) throw new Error(t('access.status.rotationPendingGeneric'));
+  const nsecBytes = hexToBytes(card.nsec);
+  const remote = await recoverApprovalState(card.relays, card.npub, card.id, nsecBytes);
+  card = getCard(card.id);
+  if (!card || card.rotationPending) throw new Error(t('access.status.rotationPendingGeneric'));
+  const merged = approval.mergeApprovalState(card, remote);
+  card = { ...card, ...merged };
+  if (card.rotationPending) throw new Error(t('access.status.rotationPendingGeneric'));
+  if ((card.revoked || []).some(entry => entry.pub === requesterNpub)) {
+    throw new Error(t('pair.error.revoked'));
+  }
+  const ck = approval.conversationKeyFor(nsecBytes, requesterNpub);
+  const approved = [...(card.approved || [])];
+  if (!approved.some(e => e.pub === requesterNpub)) {
+    approved.push({ pub: requesterNpub, name: requesterName || '', approvedAt: new Date().toISOString() });
+  }
+  const stored = mutateCard(card.id, current => Object.assign(current, card, { approved }));
+  if (!stored) throw new Error(t('access.status.failed'));
+  const createdAt = await nextRotationTimestamp(Math.floor(Date.now() / 1000));
+  const current = getCard(stored.id);
+  if (!current || current.rotationPending || current.key !== stored.key
+      || current.keyVersion !== stored.keyVersion) {
+    throw new Error(t('access.status.rotationPendingGeneric'));
+  }
+  const result = await publishApprovalGrant(current, requesterNpub, ck, { stateFirst: true, createdAt });
+  if (!result.stateOk) throw new Error(t('access.status.statePending'));
+  if (!result.grantOk) throw new Error(t('access.status.grantPending'));
+  return true;
+}
+
 let pairStartState = null; // { pairNsec, pollInterval, countdownInterval, fetching, completing }
 
 function showPairStart() {
@@ -2837,6 +3131,7 @@ function showPairStart() {
   document.getElementById('pair-start-active').classList.add('hidden');
   document.getElementById('pair-start-expired').classList.add('hidden');
   document.getElementById('pair-start-status').textContent = '';
+  document.getElementById('pair-start-pick-status').textContent = '';
   renderCardPicker(document.getElementById('pair-start-card-list'), card => beginPairStart(card));
 }
 
@@ -2870,10 +3165,11 @@ async function beginPairStart(card) {
   statusEl.textContent = t('pair.start.checking');
   statusEl.className   = 'status-msg';
 
-  const published = await ensureCardPublished(card);
+  const published = !card.rotationPending && await ensureCardPublished(card);
   if (!published) {
-    statusEl.textContent = t('pair.card.unpublished');
-    statusEl.className   = 'status-msg error';
+    const pickStatus = document.getElementById('pair-start-pick-status');
+    pickStatus.textContent = t(card.rotationPending ? 'pair.card.rotationPending' : 'pair.card.unpublished');
+    pickStatus.className   = 'status-msg error';
     document.getElementById('pair-start-active').classList.add('hidden');
     document.getElementById('pair-start-pick').classList.remove('hidden');
     return;
@@ -2882,8 +3178,21 @@ async function beginPairStart(card) {
 
   const code = generatePairingCode();
   const { pairNsec, pairNpub, pairKeyRaw } = await derivePairingIdentity(code);
+  const isApproval = card.mode === 'approval';
 
-  const payload = { naddr: naddrEncode(card.npub, card.id, card.relays), key: card.key, label: card.label };
+  // If the joiner's card is approval-mode, they grant this key before they
+  // answer. It is only stored once their card is known.
+  const requester = generateKeypair();
+
+  // Approval-mode cards never send the AES key in the pairing payload —
+  // the peer gets a grant (kind 36353) instead, created after they respond
+  // with their requester npub.
+  const payload = {
+    naddr: naddrEncode(card.npub, card.id, card.relays),
+    label: card.label,
+    requesterNpub: requester.npub,
+    ...(isApproval ? { mode: 'approval' } : { key: card.key }),
+  };
   try {
     const results = await publishPairingPayload(DEFAULT_RELAYS, pairNsec, pairKeyRaw, 'a', payload);
     if (!results.some(r => r.ok)) throw new Error(t('status.publish.noRelay'));
@@ -2903,7 +3212,7 @@ async function beginPairStart(card) {
   // slow in-flight fetch overlapping with the next tick (which would otherwise
   // create duplicate connections), and against a stale interval from a
   // previously-regenerated code still resolving after this one replaced it.
-  const myState = { pairNsec, pollInterval: null, countdownInterval: null, fetching: false, completing: false };
+  const myState = { pairNsec, pairNpub, pairKeyRaw, card, requester, pollInterval: null, countdownInterval: null, fetching: false, completing: false };
 
   const killAt = Date.now() + PAIR_TTL_MS;
   const countdownEl = document.getElementById('pair-start-countdown');
@@ -2934,7 +3243,7 @@ async function beginPairStart(card) {
           confirmLabel: t('btn.accept'),
           okClass:      'btn btn-primary',
         })) {
-          await completePairStart(pairNsec, found.payload, card.id);
+          await completePairStart(myState, found.payload);
         } else {
           stopPairStartPolling();
           try { await cleanupPairing(DEFAULT_RELAYS, pairNsec); } catch { /* best-effort */ }
@@ -2957,11 +3266,40 @@ function onPairStartExpired() {
   document.getElementById('pair-start-expired').classList.remove('hidden');
 }
 
-async function completePairStart(pairNsec, peerPayload, myCardId) {
+async function completePairStart(myState, peerPayload) {
+  if (pairStartState !== myState) return;
+  const { pairNsec, card } = myState;
+  document.getElementById('btn-pair-complete-retry')?.remove();
+  try {
+    if (peerPayload.mode === 'approval') {
+      // The peer must have granted the key from our offer.
+      if (peerPayload.grantedNpub !== myState.requester.npub) throw new Error(t('pair.error.peerOutdated'));
+      const decoded = naddrDecode(peerPayload.naddr);
+      if (!(await confirmPersonalDevice(decoded))) throw new Error(t('pair.personalDeviceRequired'));
+      if (pairStartState !== myState) return;
+      storeRequesterKey(decoded, peerPayload.naddr, card.label, myState.requester.nsec);
+    }
+    if (card.mode === 'approval' && peerPayload.requesterNpub) {
+      await createPairingGrant(card, peerPayload.requesterNpub, peerPayload.label);
+    }
+    if (pairStartState !== myState) return;
+    upsertConnection(peerPayload, card.id);
+  } catch (err) {
+    reportError(err, 'app.pairing-complete');
+    if (pairStartState === myState) {
+      const status = document.getElementById('pair-start-status');
+      status.textContent = t('pair.complete.failed', { error: err.message });
+      status.className = 'status-msg error';
+      const retry = document.createElement('button');
+      retry.id = 'btn-pair-complete-retry';
+      retry.className = 'btn btn-primary';
+      retry.textContent = t('error.retry.btn');
+      retry.onclick = () => completePairStart(myState, peerPayload);
+      status.appendChild(retry);
+    }
+    return;
+  }
   stopPairStartPolling();
-
-  upsertConnection(peerPayload, myCardId);
-
   try { await cleanupPairing(DEFAULT_RELAYS, pairNsec); } catch { /* best-effort */ }
 
   go('/saved');
@@ -3029,30 +3367,59 @@ async function showPairJoin(code) {
   });
 }
 
-function showPairJoinError(detail) {
+function showPairJoinError(detail, title = t('pair.join.error.title')) {
   document.getElementById('pair-join-loading').classList.add('hidden');
+  document.getElementById('pair-join-error-title').textContent = title;
   document.getElementById('pair-join-error-detail').textContent = detail;
   document.getElementById('pair-join-error').classList.remove('hidden');
 }
 
 async function confirmPairJoin(identity, peerPayload, myCard) {
+  document.getElementById('pair-join-error').classList.add('hidden');
   document.getElementById('pair-join-loading').classList.remove('hidden');
 
-  const published = await ensureCardPublished(myCard);
-  if (!published) {
-    document.getElementById('pair-join-loading').classList.add('hidden');
-    showPairJoinError(t('pair.card.unpublished'));
-    return;
-  }
+  // The code is still valid after these failures — show the picker again.
+  const retryable = detail => {
+    showPairJoinError(detail, t('pair.join.error.incomplete'));
+    document.getElementById('pair-join-found').classList.remove('hidden');
+  };
 
-  const myPayload = { naddr: naddrEncode(myCard.npub, myCard.id, myCard.relays), key: myCard.key, label: myCard.label };
+  if (myCard.rotationPending) return retryable(t('pair.card.rotationPending'));
+  if (!(await ensureCardPublished(myCard))) return retryable(t('pair.card.unpublished'));
+
+  const peerIsApproval = peerPayload.mode === 'approval';
+  const myIsApproval = myCard.mode === 'approval';
+
+  // Build our response payload. Approval-mode cards never send the AES key.
+  const myPayload = {
+    naddr: naddrEncode(myCard.npub, myCard.id, myCard.relays),
+    label: myCard.label,
+    ...(myIsApproval ? { mode: 'approval' } : { key: myCard.key }),
+  };
+
   try {
+    // If the peer's card is approval-mode, include our requester npub so they
+    // can create a grant for us.
+    if (peerIsApproval) {
+      const decoded = naddrDecode(peerPayload.naddr);
+      const requester = await ensurePairingRequester(decoded, peerPayload.naddr, myCard.label);
+      if (!requester) throw new Error(t('pair.personalDeviceRequired'));
+      myPayload.requesterNpub = requester.npub;
+    }
+
+    // Picking an approval card here, in person, is the consent to share it, so
+    // the grant goes out with the answer. No verification words are needed.
+    if (myIsApproval) {
+      if (!peerPayload.requesterNpub) throw new Error(t('pair.error.peerOutdated'));
+      await createPairingGrant(myCard, peerPayload.requesterNpub, peerPayload.label);
+      myPayload.grantedNpub = peerPayload.requesterNpub;
+    }
+
     const results = await publishPairingPayload(DEFAULT_RELAYS, identity.pairNsec, identity.pairKeyRaw, 'b', myPayload);
     if (!results.some(r => r.ok)) throw new Error(t('status.publish.noRelay'));
-  } catch {
-    document.getElementById('pair-join-loading').classList.add('hidden');
-    showPairJoinError(t('pair.join.error.detail'));
-    return;
+  } catch (err) {
+    reportError(err, 'app.pair-join');
+    return retryable(t('pair.complete.failed', { error: err.message }));
   }
 
   upsertConnection(peerPayload, myCard.id);
@@ -3131,6 +3498,27 @@ document.getElementById('btn-restore-paste-confirm').addEventListener('click', a
 document.getElementById('btn-restore-paste-cancel').addEventListener('click', () => {
   document.getElementById('modal-restore').classList.add('hidden');
 });
+
+/** Sanitise one connection from a backup or sync snapshot; null if unusable. */
+function connectionFromBackup(item) {
+  if (!item?.id) return null;
+  const isApproval = item.peerMode === 'approval';
+  const peer = isApproval
+    ? { naddr: item.peerNaddr, mode: 'approval' }
+    : { naddr: item.peerNaddr, key: item.peerKey };
+  if (!isValidPeerPayload(peer)) return null;
+  const stamp = item.pairedAt || new Date().toISOString();
+  return {
+    id:        item.id,
+    peerLabel: String(item.peerLabel || 'Connection').slice(0, 100),
+    peerNaddr: item.peerNaddr,
+    peerKey:   isApproval ? null : item.peerKey,
+    peerMode:  isApproval ? 'approval' : 'link',
+    myCardId:  item.myCardId || null,
+    pairedAt:  stamp,
+    updatedAt: item.updatedAt || stamp,
+  };
+}
 
 async function importBackup(json, { navigate = true, fromSync = false } = {}) {
   // Deletion tombstones only come from sync snapshots (authenticated by the
@@ -3329,21 +3717,12 @@ async function importBackup(json, { navigate = true, fromSync = false } = {}) {
   const existingConnIds     = new Set(existingConnections.map(c => c.id));
   let connsAdded = 0;
   for (const item of connectionPayloads) {
-    if (!item?.id) continue;
-    if (!isValidPeerPayload({ naddr: item.peerNaddr, key: item.peerKey })) continue;
-    if (existingConnIds.has(item.id)) continue;
-    if (existingConnections.some(c => sameCardAddress(c.peerNaddr, item.peerNaddr))) continue;
-    const stamp = item.pairedAt || new Date().toISOString();
-    existingConnections.push({
-      id:        item.id,
-      peerLabel: String(item.peerLabel || 'Connection').slice(0, 100),
-      peerNaddr: item.peerNaddr,
-      peerKey:   item.peerKey,
-      myCardId:  item.myCardId || null,
-      pairedAt:  stamp,
-      updatedAt: item.updatedAt || stamp,
-    });
-    existingConnIds.add(item.id);
+    const conn = connectionFromBackup(item);
+    if (!conn) continue;
+    if (existingConnIds.has(conn.id)) continue;
+    if (existingConnections.some(c => sameCardAddress(c.peerNaddr, conn.peerNaddr))) continue;
+    existingConnections.push(conn);
+    existingConnIds.add(conn.id);
     connsAdded++;
   }
   saveConnections(existingConnections);
