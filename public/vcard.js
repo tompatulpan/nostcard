@@ -46,7 +46,7 @@ export function buildVCard(fields) {
   for (const tel of (fields.tel || [])) {
     const val  = typeof tel === 'string' ? tel : tel.value;
     const type = typeof tel === 'string' ? 'CELL' : (tel.type || 'cell').toUpperCase();
-    if (val && val.trim()) lines.push(`TEL;TYPE=${type}:${val.trim()}`);
+    if (val && val.trim()) lines.push(`TEL;TYPE=${type}:${oneLine(val)}`);
   }
 
   // EMAIL — vCard 3.0 requires INTERNET as base type; add semantic label as second value
@@ -57,7 +57,7 @@ export function buildVCard(fields) {
       const label = type && type !== 'other'
         ? `INTERNET,${type.toUpperCase()}`
         : 'INTERNET';
-      lines.push(`EMAIL;TYPE=${label}:${val.trim()}`);
+      lines.push(`EMAIL;TYPE=${label}:${oneLine(val)}`);
     }
   }
 
@@ -77,7 +77,7 @@ export function buildVCard(fields) {
     const type = typeof url === 'string' ? null : url.type;
     if (val && val.trim()) {
       const typeParam = type && type !== 'other' ? `;TYPE=${type.toUpperCase()}` : '';
-      lines.push(`URL${typeParam}:${val.trim()}`);
+      lines.push(`URL${typeParam}:${oneLine(val)}`);
     }
   }
 
@@ -105,12 +105,12 @@ export function buildVCard(fields) {
 
   // KEY (OpenPGP) — vCard 3.0 encoding (data: URI syntax is vCard 4.0 only)
   if (fields.pgpKey && fields.pgpKey.trim()) {
-    lines.push(`KEY;TYPE=PGP;ENCODING=b:${fields.pgpKey.trim()}`);
+    lines.push(`KEY;TYPE=PGP;ENCODING=b:${oneLine(fields.pgpKey)}`);
   }
 
   // SOURCE — canonical URL without fragment, for native client auto-refresh
   if (fields.sourceUrl && fields.sourceUrl.trim()) {
-    lines.push(`SOURCE:${fields.sourceUrl.trim()}`);
+    lines.push(`SOURCE:${oneLine(fields.sourceUrl)}`);
   }
 
   lines.push('END:VCARD');
@@ -147,7 +147,7 @@ export function parseVCard(text) {
         fields.fn = unescape(value);
         break;
       case 'N': {
-        const parts = value.split(';');
+        const parts = splitValue(value);
         fields.lastName  = unescape(parts[0] || '');
         fields.firstName = unescape(parts[1] || '');
         break;
@@ -168,7 +168,7 @@ export function parseVCard(text) {
         break;
       }
       case 'ORG':
-        if (value.trim()) fields.org.push(unescape(value.split(';')[0]));
+        if (value.trim()) fields.org.push(unescape(splitValue(value)[0]));
         break;
       case 'TITLE':
         if (value.trim()) fields.title.push(unescape(value));
@@ -185,7 +185,7 @@ export function parseVCard(text) {
         break;
       case 'ADR': {
         // vCard 3.0 ADR: ;po box;extended;street;city;region;postcode;country
-        const parts = value.split(';');
+        const parts = splitValue(value);
         const street   = unescape(parts[3] || '');
         const city     = unescape(parts[4] || '');
         const region   = unescape(parts[5] || '');
@@ -218,23 +218,43 @@ export function parseVCard(text) {
   return fields;
 }
 
+/**
+ * Rebuild a received vCard from the fields the viewer displays. The author
+ * controls the raw text, which can carry entries the parser ignores (grouped
+ * properties, extra cards, remote photos) but a contacts app would import.
+ * SOURCE and KEY are dropped because no screen shows them.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function toDisplayedVCard(text) {
+  const { sourceUrl, pgpKey, ...fields } = parseVCard(text);
+  return buildVCard(fields);
+}
+
 // ---------------------------------------------------------------------------
 // vCard text-escaping (RFC 6350 §3.4)
 // Escapes: , ; \ newline
 // ---------------------------------------------------------------------------
 
 function escape(str) {
-  return str
+  return String(str)
     .replace(/\\/g, '\\\\')
     .replace(/;/g, '\\;')
     .replace(/,/g, '\\,')
-    .replace(/\n/g, '\\n');
+    .replace(/\r\n?|\n/g, '\\n');
 }
 
 function unescape(str) {
-  return str
-    .replace(/\\n/gi, '\n')
-    .replace(/\\,/g, ',')
-    .replace(/\\;/g, ';')
-    .replace(/\\\\/g, '\\');
+  return str.replace(/\\([nN,;\\])/g, (_, c) => (c.toLowerCase() === 'n' ? '\n' : c));
+}
+
+/** Split a structured value on semicolons, leaving escaped ones intact. */
+function splitValue(value) {
+  return value.replace(/\\.|;/g, m => (m === ';' ? '\0' : m)).split('\0');
+}
+
+/** Values written without escaping must not be able to start a new line. */
+function oneLine(value) {
+  return String(value).replace(/[\r\n]+/g, ' ').trim();
 }

@@ -31,7 +31,7 @@
  */
 
 import { generateKey, encryptVCard, decryptVCard, keyToFragment, fragmentToKey, importCardKey, generateRandom } from './crypto.js';
-import { buildVCard, parseVCard } from './vcard.js';
+import { buildVCard, parseVCard, toDisplayedVCard } from './vcard.js';
 import { generateKeypair, derivePublicKey, parseSecretKey, publishCard, fetchCard, fetchOwnerState, fetchGrant, deleteCardVerified, naddrEncode, naddrDecode, npubEncode, sameCardAddress, isValidRelayUrl, DEFAULT_RELAYS, CARD_KIND, fetchRequests, publishGrant, publishOwnerState } from './nostr.js';
 import * as approval from './approval.js';
 import { initI18n, t, setLang, getCurrentLang, applyTranslations, formatDate } from './i18n.js';
@@ -59,7 +59,7 @@ const CARD_PATH = new URL('./card', location.href).pathname;
 let activeCardId = null; // ID of the card open in the editor
 let cvReturnRoute = '/cards'; // where cv-btn-back navigates to after the inline viewer closes
 let savedReturnRoute = null;   // where btn-back-to-cards on the Contacts screen returns to;
-                               // null (deep link/share target) falls back to cards-or-setup
+                               // null (deep link) falls back to cards-or-setup
 
 // ---------------------------------------------------------------------------
 // localStorage helpers
@@ -174,57 +174,13 @@ async function init() {
     }
   });
 
-  if (handleShareTargetLaunch()) return;
+  // Installs that still have the old manifest launch with the shared link, key
+  // included, in the query string. Keep it out of the address bar and history.
+  if (/[?&]shared-(url|text|title)=/.test(location.search)) {
+    history.replaceState(null, '', location.pathname + location.hash);
+  }
 
   route();
-}
-
-/**
- * Web Share Target launch: a link shared to the PWA arrives as query params.
- * Some apps put the URL in `text` instead of `url`, so check both.
- * Returns true if a shared card link was handled.
- */
-function handleShareTargetLaunch() {
-  const params = new URLSearchParams(location.search);
-  if (!params.has('shared-url') && !params.has('shared-text')) return false;
-
-  const candidates = [params.get('shared-url'), params.get('shared-text'), params.get('shared-title')];
-  let parsed = null;
-  let token  = '';
-  for (const c of candidates) {
-    if (!c) continue;
-    // The shared text may contain surrounding words — extract the first URL-ish token
-    for (token of c.split(/\s+/)) {
-      parsed = parsePastedShareLink(token);
-      if (parsed) break;
-    }
-    if (parsed) break;
-  }
-
-  // Strip the shared data from the address bar either way
-  history.replaceState(null, '', location.pathname);
-
-  if (!parsed) {
-    go('/saved');
-    const errEl = document.getElementById('paste-contact-error');
-    errEl.textContent = t('contacts.share.error');
-    errEl.classList.remove('hidden');
-    return true;
-  }
-
-  // Part 1 of a two-part share (no #key) — hand it to the Contacts paste
-  // flow, which asks for part 2 before the card can be opened
-  if (!parsed.key && !parsed.invite) {
-    go('/saved');
-    document.getElementById('paste-contact-details').open = true;
-    document.getElementById('paste-contact-input').value = token;
-    addContactFromPaste(); // reveals the part-2 field and prompts for the key
-    return true;
-  }
-
-  cvReturnRoute = '/saved';
-  showCardViewScreen(buildContactShareUrl(parsed), 'saved-card');
-  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -264,7 +220,7 @@ let pendingPasteFocus = false; // set by "Add by link" — expand + focus the pa
 
 /**
  * Where the Contacts screen's back button leads: the screen the user came
- * from, or the sensible home for deep links / share-target entries
+ * from, or the sensible home for deep links
  * (My Cards if any cards exist, else the setup screen).
  */
 function savedBackTarget() {
@@ -2173,6 +2129,7 @@ async function showCardViewScreen(url, mode) {
     return;
   }
 
+  if (mode !== 'owner-preview') vcardText = toDisplayedVCard(vcardText);
   const fields = parseVCard(vcardText);
 
   if (mode === 'owner-preview') {
@@ -3577,6 +3534,9 @@ async function importBackup(json, { navigate = true, fromSync = false } = {}) {
   }
 
   const existingIds = new Set(getCards().map(c => c.id));
+  // Card IDs are public (they are in every share link), so field caches are only
+  // accepted for cards whose nsec the file also holds.
+  const ownedIds = new Set();
   let added = 0, skipped = 0, failed = 0, republished = 0, unpublished = 0;
 
   for (const payload of cardPayloads) {
@@ -3594,6 +3554,7 @@ async function importBackup(json, { navigate = true, fromSync = false } = {}) {
       const cards = getCards();
       const idx   = cards.findIndex(c => c.id === payload.id);
       if (idx >= 0 && cards[idx].nsec === payload.nsec) {
+        ownedIds.add(payload.id);
         const validRelays = Array.isArray(payload.relays) ? payload.relays.filter(isValidRelayUrl) : [];
         let changed = false;
         if (payload.key && payload.key !== cards[idx].key) {
@@ -3664,6 +3625,7 @@ async function importBackup(json, { navigate = true, fromSync = false } = {}) {
     });
     saveCards(cards);
     existingIds.add(payload.id);
+    ownedIds.add(payload.id);
 
     // The fields cache for every card (new and already-known) is filled by the
     // shared mergeFieldCaches pass below, which keeps the snapshot's own
@@ -3731,7 +3693,9 @@ async function importBackup(json, { navigate = true, fromSync = false } = {}) {
 
   // Merge field caches — newest __relayTs wins, so a sync pull picks up edits
   // made on another device while a restore never downgrades newer local data.
-  mergeFieldCaches(fieldsMap);
+  mergeFieldCaches(Object.fromEntries(
+    Object.entries(fieldsMap).filter(([id]) => ownedIds.has(id))
+  ));
 
   const linksPart = linksAdded > 0 ? t('alert.links.imported', { n: linksAdded, s: linksAdded !== 1 ? 's' : '' }) : '';
   const connsPart = connsAdded > 0 ? t('alert.connections.imported', { n: connsAdded, s: connsAdded !== 1 ? 's' : '' }) : '';

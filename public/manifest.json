@@ -7,12 +7,6 @@
   "display": "standalone",
   "launch_handler": { "client_mode": "navigate-existing" },
   "handle_links": "preferred",
-  "share_target": {
-    "action": "./index.html",
-    "method": "GET",
-    "enctype": "application/x-www-form-urlencoded",
-    "params": { "url": "shared-url", "text": "shared-text", "title": "shared-title" }
-  },
   "background_color": "#f4f6fa",
   "theme_color": "#ffffff",
   "icons": [

@@ -574,6 +574,67 @@ async function testApprovalUiFlows() {
     !data.has('requests') && !data.has('trust:x') && !data.has('trust:y') && data.has('lang'));
 }
 
+async function testVCardExport() {
+  const { buildVCard, parseVCard, toDisplayedVCard } = await import('../public/vcard.js');
+  const shown = { fn: 'Alice', tel: [{ value: '+461', type: 'cell' }] };
+  const hostile = buildVCard(shown)
+    .replace('END:VCARD', 'item1.TEL:+999\r\nPHOTO;VALUE=uri:https://evil.test/x\r\nKEY;TYPE=PGP;ENCODING=b:QUJD\r\nEND:VCARD')
+    + '\r\nBEGIN:VCARD\r\nVERSION:3.0\r\nitem1.FN:Your Bank\r\nitem1.TEL:+998\r\nEND:VCARD';
+  check('recipient export holds only the displayed fields', toDisplayedVCard(hostile) === buildVCard(shown));
+
+  const injected = buildVCard({ fn: 'A\rTEL:+999', tel: ['+461\r\nTEL:+999'], email: ['a@b.test\nTEL:+999'], url: ['https://a.test\rTEL:+999'] });
+  check('field values cannot start a new vCard line', !/[\r\n]TEL:\+999/.test(injected));
+
+  const tricky = {
+    fn: 'A', lastName: 'X;Y', firstName: 'back\\new', org: ['R;D, Inc'], note: ['line 1\nline 2 \\n'],
+    adr: [{ street: 'Main; 3', city: 'Lund\\', region: '', postcode: '1', country: 'SE', type: 'home' }],
+  };
+  const back = parseVCard(toDisplayedVCard(buildVCard(tricky)));
+  check('semicolons, backslashes and newlines survive the rebuild',
+    Object.entries(tricky).every(([k, v]) => JSON.stringify(back[k]) === JSON.stringify(v)));
+}
+
+async function testBackupFieldOwnership() {
+  const { readFile } = await import('node:fs/promises');
+  const { createContext, runInContext } = await import('node:vm');
+  const { mergeFieldCaches, STORAGE_KEYS } = await import('../public/utils.js');
+  const approval = await import('../public/approval.js');
+  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('async function importBackup(');
+
+  const mine = { id: 'mycard01', label: 'Mine', nsec: '1'.repeat(64), npub: 'pub', key: 'k', relays: ['wss://r.test'] };
+  let cards = [mine];
+  const context = createContext({
+    STORAGE_KEYS, mergeFieldCaches, approval, localStorage,
+    getCards: () => cards, saveCards: next => { cards = next; },
+    getDeletedCards: () => [], getSavedLinks: () => [], saveSavedLinks() {},
+    getConnections: () => [], saveConnections() {},
+    isValidRelayUrl: () => true, hexToBytes: v => v, derivePublicKey: () => 'pub2',
+    fetchCard: async () => ({ content: '' }), DEFAULT_RELAYS: [], t: k => k, alert() {},
+  });
+  runInContext(source.slice(start, source.indexOf('\n}', start) + 2), context);
+
+  const cached = id => JSON.parse(store.get(STORAGE_KEYS.fields(id)) ?? 'null')?.fn;
+  const newer = Date.now() + 1000;
+  const restore = (cardList, fields) => context.importBackup({ version: 3, cards: cardList, fields }, { navigate: false });
+  store.set(STORAGE_KEYS.fields(mine.id), JSON.stringify({ fn: 'Real', __relayTs: 1000 }));
+
+  await restore([], { [mine.id]: { fn: 'Evil', __relayTs: newer } });
+  check('backup without the card cannot replace its fields', cached(mine.id) === 'Real');
+  await restore([{ ...mine, nsec: '2'.repeat(64) }], { [mine.id]: { fn: 'Evil', __relayTs: newer } });
+  check('backup with the wrong nsec cannot replace its fields', cached(mine.id) === 'Real');
+  await restore([mine, { ...mine, id: 'newcard1' }],
+    { [mine.id]: { fn: 'Updated', __relayTs: newer }, newcard1: { fn: 'New', __relayTs: 1 } });
+  check('backup holding the nsec restores fields for known and new cards',
+    cached(mine.id) === 'Updated' && cached('newcard1') === 'New');
+}
+
+async function testManifestKeepsKeysLocal() {
+  const { readFile } = await import('node:fs/promises');
+  const manifest = JSON.parse(await readFile(new URL('../public/manifest.json', import.meta.url), 'utf8'));
+  check('manifest has no share target (it would send the #key to the host)', !('share_target' in manifest));
+}
+
 // ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
@@ -590,6 +651,9 @@ await testApprovalEventValidation();
 await testApprovalBackupAndMerge();
 await testApprovalShareOutput();
 await testApprovalUiFlows();
+await testVCardExport();
+await testBackupFieldOwnership();
+await testManifestKeepsKeysLocal();
 
 const failed = results.filter(r => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} passed`);

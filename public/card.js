@@ -17,7 +17,7 @@
  */
 
 import { fragmentToKey, decryptVCard } from './crypto.js';
-import { parseVCard, buildVCard } from './vcard.js';
+import { parseVCard, buildVCard, toDisplayedVCard } from './vcard.js';
 import { naddrDecode, fetchCard, isValidRelayUrl, CARD_KIND, generateKeypair, derivePublicKey, publishRequest, fetchGrant } from './nostr.js';
 import * as approval from './approval.js';
 import { initI18n, t, setLang, getCurrentLang } from './i18n.js';
@@ -164,7 +164,7 @@ async function openCard(naddr, fragment) {
   // Decrypt
   let vcardText;
   try {
-    vcardText = await decryptVCard(event.content, key);
+    vcardText = toDisplayedVCard(await decryptVCard(event.content, key));
   } catch {
     return showError(t('error.decrypt.title'), t('error.decrypt.detail'));
   }
@@ -482,7 +482,7 @@ async function fetchAndDecrypt(ctx, key) {
     const event = await fetchCard(ctx.relays, ctx.cardPubkey, ctx.cardId);
     if (!event) return null;
     return {
-      vcardText: await decryptVCard(event.content, key),
+      vcardText: toDisplayedVCard(await decryptVCard(event.content, key)),
       relayTs: event.created_at ? new Date(event.created_at * 1000).toISOString() : null,
     };
   } catch {
