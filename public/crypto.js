@@ -94,6 +94,23 @@ export async function fragmentToKey(fragment) {
 }
 
 /**
+ * Import a stored card key for owner operations, including publishing updates.
+ * Recipient views must use fragmentToKey so their key remains decrypt-only.
+ * @param {string} fragment
+ * @returns {Promise<CryptoKey>}
+ */
+export async function importCardKey(fragment) {
+  const raw = base64urlToBytes(fragment);
+  return crypto.subtle.importKey(
+    'raw',
+    raw,
+    { name: 'AES-GCM', length: 256 },
+    true,
+    ['encrypt', 'decrypt']
+  );
+}
+
+/**
  * Generate a cryptographically random URL-safe alphanumeric string.
  * Used for card ids (8 chars) and recipient tokens (16 chars).
  * Uses rejection sampling for uniform distribution.

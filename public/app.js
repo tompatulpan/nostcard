@@ -30,7 +30,7 @@
  *   - naddrDecode always wrapped in try/catch
  */
 
-import { generateKey, encryptVCard, decryptVCard, keyToFragment, fragmentToKey, generateRandom } from './crypto.js';
+import { generateKey, encryptVCard, decryptVCard, keyToFragment, fragmentToKey, importCardKey, generateRandom } from './crypto.js';
 import { buildVCard, parseVCard } from './vcard.js';
 import { generateKeypair, derivePublicKey, parseSecretKey, publishCard, fetchCard, fetchOwnerState, deleteCardVerified, naddrEncode, naddrDecode, npubEncode, sameCardAddress, isValidRelayUrl, DEFAULT_RELAYS, CARD_KIND, fetchRequests, publishGrant, publishOwnerState } from './nostr.js';
 import * as approval from './approval.js';
@@ -1685,7 +1685,7 @@ async function publishPendingApprovalRotation(card, previousCreatedAt, fields) {
 
   fields.sourceUrl = canonicalUrl(card.id, card.npub, card.relays, true);
   const vcardText = buildVCard(fields);
-  const aesKey = await fragmentToKey(card.key);
+  const aesKey = await importCardKey(card.key);
   const blob = await encryptVCard(vcardText, aesKey);
   setRotationStatus(card.id, t('access.status.publishingCard'));
   results = await publishCard(card.relays, nsecBytes, card.id, blob, await nextTimestamp());
@@ -4062,13 +4062,6 @@ async function keyDecryptsBlob(keyFragment, encryptedBlob) {
     await decryptVCard(encryptedBlob, key);
     return true;
   } catch { return false; }
-}
-
-/** Import the card's AES key from its stored base64url fragment string */
-async function importCardKey(keyFragment) {
-  // Need extractable=true for the owner so we can re-encrypt on save
-  const raw = base64urlToBytes(keyFragment);
-  return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
 }
 
 // ---------------------------------------------------------------------------

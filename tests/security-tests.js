@@ -64,6 +64,19 @@ async function testSecureStorage() {
   check('legacy plaintext throws (caller falls back + migrates)', threw);
 }
 
+async function testOwnerCardKeyImport() {
+  const { generateKey, keyToFragment, fragmentToKey, importCardKey, encryptVCard, decryptVCard } = await import('../public/crypto.js');
+  const keyFragment = await keyToFragment(await generateKey());
+  const ownerKey = await importCardKey(keyFragment);
+  const recipientKey = await fragmentToKey(keyFragment);
+  const vcard = 'BEGIN:VCARD\nVERSION:3.0\nFN:Owner key test\nEND:VCARD';
+
+  check('owner card-key import permits encryption', ownerKey.usages.includes('encrypt'));
+  check('recipient card-key import stays decrypt-only', !recipientKey.usages.includes('encrypt'));
+  const blob = await encryptVCard(vcard, ownerKey);
+  check('owner-imported key decrypts its newly encrypted card', await decryptVCard(blob, recipientKey) === vcard);
+}
+
 async function testSignatureVerification() {
   const { generateSecretKey, finalizeEvent, verifyEvent } = await import('../public/vendor/nostr-tools.js');
 
@@ -346,6 +359,7 @@ async function testApprovalShareOutput() {
 
 await testPassphraseValidation();
 await testSecureStorage();
+await testOwnerCardKeyImport();
 await testSignatureVerification();
 await testPublishResults();
 await testApprovalCodes();
