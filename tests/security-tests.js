@@ -379,7 +379,7 @@ async function testApprovalUiFlows() {
   const offeredPub = 'ab'.repeat(32);
   const data = new Map([['fields:a', { fn: 'Alice' }], ['trust:x', 1], ['lang', 'sv']]);
   let confirm = true, stateOk = false, cardOk = true, relayDown = true, existingGrant = null;
-  let keys = 0, connections = [], cleanups = 0, renders = [], savedLinks = 0, syncPushes = 0;
+  let keys = 0, connections = [], cleanups = 0, renders = [], savedLinks = [], syncPushes = 0;
   let ownerPayload, remoteOwnerState = null, grantPayload, answer, publishOrder = [];
   const context = createContext({
     activeCardId: 'a', accessModalCardId: null, pairStartState: null, CARD_KIND: 1,
@@ -418,6 +418,7 @@ async function testApprovalUiFlows() {
     canonicalUrl: () => 'invite-url',
     approval: {
       PAYLOAD_VERSION: 1,
+      buildInviteUrl: (origin, path, naddr) => `${origin}${path}?naddr=${naddr}&invite=1`,
       conversationKeyFor: () => 'conversation',
       grantTag: async () => 'grant-tag',
       encryptPayload: (_key, payload) => payload,
@@ -439,7 +440,8 @@ async function testApprovalUiFlows() {
       return [{ ok: cardOk }];
     },
     getTrust: () => false, setTrust() {},
-    autoSaveLink: () => { savedLinks++; },
+    autoSaveLink: url => { savedLinks.push(url); },
+    cvLastLoad: null, cvReturnRoute: null, CARD_PATH: '/card', location: { origin: 'https://nostcard.test' },
     renderCvCard: (_fields, _text, trusted) => renders.push(trusted),
     naddrDecode: () => ({ kind: 1, pubkey: 'peer', identifier: 'peer-id', relays: ['relay'] }),
     isValidRelayUrl: () => true,
@@ -459,6 +461,7 @@ async function testApprovalUiFlows() {
   });
   for (const name of ['setRotationStatus', 'runApprovalRotation', 'publishPendingApprovalRotation',
     'storeRequesterKey', 'confirmPersonalDevice', 'ensurePairingRequester', 'showCvTrustGate',
+    'parsePastedShareLink', 'buildContactShareUrl', 'addContactFromPaste',
     'completePairStart', 'confirmPairJoin', 'showPairJoinError', 'createPairingGrant',
     'publishApprovalGrant', 'isValidPeerPayload', 'connectionFromBackup', 'clearRecipientAccess']) {
     runInContext(functionSource(name), context);
@@ -514,12 +517,25 @@ async function testApprovalUiFlows() {
   check('pairing reuses a key with access and replaces a revoked one',
     reused.npub === first.npub && replaced.npub !== first.npub);
 
-  context.showCvTrustGate('peer:peer-id', { fn: 'Alice' }, 'vcard', 'https://nostcard.test/card?invite=1', 1);
+  const inviteLink = 'https://nostcard.test/card?naddr=naddr1qqpz&invite=1';
+  context.showCvTrustGate('peer:peer-id', { fn: 'Alice' }, 'vcard', inviteLink, 1);
   element('cv-btn-public').onclick();
   check('invite viewer public choice uses auto-clearing public render and saves no link',
-    renders.at(-1) === false && savedLinks === 0);
+    renders.at(-1) === false && savedLinks.length === 0);
   element('cv-btn-trusted').onclick();
-  check('trusted invite viewer also does not auto-save the invite link', savedLinks === 0);
+  check('trusted invite viewer saves the approved contact', savedLinks.join() === inviteLink);
+  savedLinks = [];
+  context.cvLastLoad = { mode: 'connection' };
+  element('cv-btn-trusted').onclick();
+  check('a paired contact is not saved a second time', savedLinks.length === 0);
+
+  // An invite link has no key: pasting it must open it, not ask for one.
+  let opened;
+  context.showCardViewScreen = url => { opened = url; };
+  element('paste-contact-input').value = inviteLink;
+  await context.addContactFromPaste();
+  check('pasted invite link opens without asking for a key',
+    opened === 'https://nostcard.test/card?naddr=naddr1qqpz&invite=1');
 
   // Pairing must record recovery state before issuing a grant.
   context.publishOwnerState = async (_r, _n, _id, payload) => {

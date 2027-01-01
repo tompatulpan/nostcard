@@ -214,7 +214,7 @@ function handleShareTargetLaunch() {
 
   // Part 1 of a two-part share (no #key) — hand it to the Contacts paste
   // flow, which asks for part 2 before the card can be opened
-  if (!parsed.key) {
+  if (!parsed.key && !parsed.invite) {
     go('/saved');
     document.getElementById('paste-contact-details').open = true;
     document.getElementById('paste-contact-input').value = token;
@@ -223,7 +223,7 @@ function handleShareTargetLaunch() {
   }
 
   cvReturnRoute = '/saved';
-  showCardViewScreen(buildContactShareUrl(parsed.naddr, parsed.key), 'saved-card');
+  showCardViewScreen(buildContactShareUrl(parsed), 'saved-card');
   return true;
 }
 
@@ -2221,9 +2221,10 @@ let cvLastLoad = null;
 
 function showCvTrustGate(trustId, fields, vcardText, shareUrl, eventCreatedAt) {
   const relayTs = eventCreatedAt ? new Date(eventCreatedAt * 1000).toISOString() : new Date().toISOString();
-  const isInvite = new URL(shareUrl).searchParams.get('invite') === '1';
+  // A paired contact is already listed as a connection.
+  const save = () => { if (cvLastLoad?.mode !== 'connection') autoSaveLink(shareUrl, fields.fn, relayTs); };
   if (getTrust(trustId)) {
-    if (!isInvite) autoSaveLink(shareUrl, fields.fn, relayTs);
+    save();
     renderCvCard(fields, vcardText, true, false);
     return;
   }
@@ -2232,7 +2233,7 @@ function showCvTrustGate(trustId, fields, vcardText, shareUrl, eventCreatedAt) {
 
   document.getElementById('cv-btn-trusted').onclick = () => {
     setTrust(trustId);
-    if (!isInvite) autoSaveLink(shareUrl, fields.fn, relayTs);
+    save();
     document.getElementById('cv-screen-trust').classList.add('hidden');
     renderCvCard(fields, vcardText, true, false);
   };
@@ -2299,7 +2300,7 @@ function renderCvCard(fields, vcardText, trusted, ownerPreview) {
 
   const saveLinkBtn = document.getElementById('cv-btn-save-link');
   const isInviteView = cvLastLoad?.url && new URL(cvLastLoad.url).searchParams.get('invite') === '1';
-  if (trusted && !ownerPreview && !isInviteView) {
+  if (trusted && !ownerPreview && cvLastLoad?.mode !== 'connection') {
     saveLinkBtn.classList.remove('hidden');
     saveLinkBtn.textContent = t('cv.btn.save.link.done');
     saveLinkBtn.disabled    = true;
@@ -2710,8 +2711,9 @@ function parsePastedShareLink(raw) {
   return { naddr, key, invite };
 }
 
-/** Rebuild a share URL on this origin from a card address + key. */
-function buildContactShareUrl(naddr, key) {
+/** Rebuild a share URL on this origin from a parsed link. Invite links have no key. */
+function buildContactShareUrl({ naddr, key, invite }) {
+  if (invite) return approval.buildInviteUrl(location.origin, CARD_PATH, encodeURIComponent(naddr));
   return `${location.origin}${CARD_PATH}?naddr=${encodeURIComponent(naddr)}#${encodeURIComponent(key)}`;
 }
 
@@ -2731,7 +2733,7 @@ async function addContactFromPaste() {
 
   // Two-part share: part 1 pasted without the #key — ask for part 2 here,
   // then assemble the full link. The key never leaves this page.
-  if (!parsed.key) {
+  if (!parsed.key && !parsed.invite) {
     keyBox.classList.remove('hidden');
     const key = keyInput.value.trim().replace(/^#/, '').trim();
     if (!key) {
@@ -2760,7 +2762,7 @@ async function addContactFromPaste() {
   // card (with its own error screens and retry), and the trust gate auto-saves
   // the link. No navigation happens, so nothing lands in browser history.
   cvReturnRoute = '/saved';
-  showCardViewScreen(buildContactShareUrl(parsed.naddr, parsed.key), 'saved-card');
+  showCardViewScreen(buildContactShareUrl(parsed), 'saved-card');
 }
 
 // ---------------------------------------------------------------------------
@@ -2896,7 +2898,7 @@ function viewConnection(conn) {
     // showCardViewScreen resolves the AES key from the grant using the local
     // request key in e2e:requests.
     const url = `${location.origin}${CARD_PATH}?naddr=${encodeURIComponent(conn.peerNaddr)}&invite=1`;
-    showCardViewScreen(url, 'saved-card');
+    showCardViewScreen(url, 'connection');
     return;
   }
   const url = `${location.origin}${CARD_PATH}?naddr=${encodeURIComponent(conn.peerNaddr)}#${encodeURIComponent(conn.peerKey)}`;

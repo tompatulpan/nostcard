@@ -452,26 +452,28 @@ async function openWithGrant(ctx, saved) {
 
   // Fetch and decrypt the card; on failure refetch both once (the owner may
   // be mid-rotation) before giving up.
-  let vcardText = await fetchAndDecrypt(ctx, key);
-  if (vcardText === null) {
+  let card = await fetchAndDecrypt(ctx, key);
+  if (card === null) {
     try {
       grant = await fetchGrant(ctx.relays, ctx.cardPubkey, tag);
       if (grant && grant.content !== '') {
         const retryPayload = approval.decryptPayload(ck, grant.content);
         if (retryPayload && retryPayload.cardId === ctx.cardId && typeof retryPayload.key === 'string') {
           key = await fragmentToKey(retryPayload.key);
-          vcardText = await fetchAndDecrypt(ctx, key);
+          card = await fetchAndDecrypt(ctx, key);
         }
       }
     } catch { /* fall through to the error below */ }
   }
-  if (vcardText === null) {
+  if (card === null) {
     return showError(t('invite.error.rotating.title'), t('invite.error.rotating.detail'), true);
   }
 
   approvalSession = true;
-  const fields = parseVCard(vcardText);
-  renderCard(fields, vcardText, true, false, null);
+  // A request key only exists on a device the user called personal, so the
+  // in-app viewer need not ask again when opening the saved contact.
+  setTrust(`${ctx.cardPubkey}:${ctx.cardId}`);
+  renderCard(parseVCard(card.vcardText), card.vcardText, true, false, card.relayTs);
 }
 
 /** Fetch the card event and decrypt it; null on any failure. */
@@ -479,7 +481,10 @@ async function fetchAndDecrypt(ctx, key) {
   try {
     const event = await fetchCard(ctx.relays, ctx.cardPubkey, ctx.cardId);
     if (!event) return null;
-    return await decryptVCard(event.content, key);
+    return {
+      vcardText: await decryptVCard(event.content, key),
+      relayTs: event.created_at ? new Date(event.created_at * 1000).toISOString() : null,
+    };
   } catch {
     return null;
   }
@@ -565,13 +570,15 @@ function renderCard(fields, vcardText, trusted, ownerPreview, relayTs) {
   }
 
   // Save link — trusted devices only; auto-save immediately; show as confirmed.
-  // Skipped in approval sessions: the invite link holds no key, and the
-  // in-app contact viewer cannot open key-less links yet (build step 4).
   const saveLinkBtn = document.getElementById('btn-save-link');
-  if (trusted && !ownerPreview && !approvalSession) {
+  if (trusted && !ownerPreview) {
     saveLinkBtn.classList.remove('hidden');
     const SAVED_KEY = STORAGE_KEYS.savedLinks;
-    const currentUrl = location.href; // includes #key fragment
+    // Secret links include the #key fragment. Approval cards are saved as the
+    // keyless invite link; this browser's request key is what opens them.
+    const currentUrl = approvalSession
+      ? approval.buildInviteUrl(location.origin, location.pathname, new URLSearchParams(location.search).get('naddr'))
+      : location.href;
     let links = [];
     try { links = JSON.parse(localStorage.getItem(SAVED_KEY) || '[]'); } catch {}
     const idx = links.findIndex(l => sameSharedCardUrl(l.url, currentUrl));

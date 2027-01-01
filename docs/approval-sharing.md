@@ -132,6 +132,13 @@ Use a new key pair for each card, so one recipient cannot be linked across cards
 
 Fetch the grant on every visit so rotations are picked up. Never put the key in the address bar, in saved links or in the copy box.
 
+Once an approved card opens on a trusted device, its keyless invite link is
+saved to **Saved contacts**. Opening it there uses this browser's request key,
+so it only works where access was requested; elsewhere the viewer offers the
+invite page. Pasting an invite link under Saved contacts works the same way.
+Paired contacts are already listed and are not saved a second time. The public
+computer choice saves nothing, and pending requests are not listed.
+
 ### Update
 
 No change. `saveCard` publishes one card event.
@@ -178,11 +185,11 @@ approved list keeps an entry whose private key was discarded.
 
 Storing a requester key requires confirmation that this is a personal, trusted
 device. Cancelling stores no key or connection. A key whose access was removed
-is replaced, not reused. A grant does not itself establish device trust: the
-inline viewer uses the normal trust gate, including public-mode clearing, and
-never auto-saves invite links. Failed grant or owner-state publication leaves
-pairing incomplete with a retry; the pairing channel is retained until success,
-cancellation or expiry. Logout removes requester keys and trust flags.
+is replaced, not reused. Device trust still expires after 30 days; the inline
+viewer then shows the normal trust gate, including public-mode clearing.
+Failed grant or owner-state publication leaves pairing incomplete with a retry;
+the pairing channel is retained until success, cancellation or expiry. Logout
+removes requester keys and trust flags.
 
 ### Recover an approval card on another device
 
@@ -227,7 +234,7 @@ These are places where the current code assumes every card has a secret link.
 - **Backups hold other people's names.** The access lists go into the backup file, which is plain JSON today. Encrypt backups with a passphrase before release. **(still open)**
 - **Links with a key are built in several places:** `buildShareUrl`, `buildDownloadUrl`, the compact and split fields in `openShareModal`, and the QR code. Approval cards show only the invite link and its QR code. **(addressed — shareOutputForCard)**
 - **Pairing sends the card key** (`beginPairStart`, `confirmPairJoin`). Hide approval cards from the pairing card picker until pairing can create a grant instead. **(addressed — both directions create grants inside the handshake; the card key is never sent for approval cards)**
-- **The in-app contact viewer expects a key.** `card.js` auto-saves links, and `app.js` asks for a key when one is missing. Do not auto-save invite links until the viewer handles them. **(addressed — showCardViewScreen handles invite links via grant flow, no auto-save)**
+- **The in-app contact viewer expects a key.** `card.js` auto-saves links, and `app.js` asks for a key when one is missing. Do not auto-save invite links until the viewer handles them. **(addressed — showCardViewScreen handles invite links via grant flow; see "Saved contacts" below)**
 - **Approval recovery must not require `#key`.** It recovers the signing key with the recovery passphrase, then reads the current AES key and approved/revoked lists from owner state. **(addressed)**
 - **Interrupted rotations** persist as `rotationPending` in backups and sync. A retry reuses the pending key/version unless merge conflict requires a fresh key. **(addressed)**
 - **Card identity.** Require a new key pair for approval cards, not an imported personal `nsec`. **(addressed)**
