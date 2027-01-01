@@ -64,18 +64,18 @@ export function t(key, vars = {}) {
  * Walk the DOM and update all elements with i18n data-attributes.
  * Safe to call multiple times (called automatically by setLang).
  */
-export function applyTranslations() {
-  document.querySelectorAll('[data-i18n]').forEach(el => {
+export function applyTranslations(root = document) {
+  root.querySelectorAll('[data-i18n]').forEach(el => {
     el.textContent = t(el.dataset.i18n);
   });
   // SECURITY: data-i18n-html values come ONLY from locale files, never from user input.
-  document.querySelectorAll('[data-i18n-html]').forEach(el => {
+  root.querySelectorAll('[data-i18n-html]').forEach(el => {
     el.innerHTML = _processLocaleHtml(t(el.dataset.i18nHtml));
   });
-  document.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
+  root.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
     el.placeholder = t(el.dataset.i18nPlaceholder);
   });
-  document.querySelectorAll('[data-i18n-title]').forEach(el => {
+  root.querySelectorAll('[data-i18n-title]').forEach(el => {
     el.title = t(el.dataset.i18nTitle);
   });
   // Keep <html lang> attribute in sync for screen readers

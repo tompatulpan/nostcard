@@ -525,7 +525,10 @@ function showTrustGate(trustId, fields, vcardText, relayTs) {
 // ---------------------------------------------------------------------------
 
 function renderCard(fields, vcardText, trusted, ownerPreview, relayTs) {
-  document.title = t('page.title.card.loaded', { fn: fields.fn || t('cv.contact.fallback') });
+  // A public device must not get the contact's name into its title or history
+  document.title = trusted
+    ? t('page.title.card.loaded', { fn: fields.fn || t('cv.contact.fallback') })
+    : t('page.title.card');
 
   // Avatar initials
   document.getElementById('contact-avatar').textContent = makeInitials(fields.fn || '');

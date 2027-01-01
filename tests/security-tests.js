@@ -25,6 +25,13 @@ globalThis.location = { origin: 'https://nostcard.test', hostname: 'nostcard.tes
 const results = [];
 const check = (name, ok) => { results.push({ name, ok }); console.log(`${ok ? '✅' : '❌'} ${name}`); };
 
+/** Source of one top-level function, for running it against stubs in a VM. */
+function functionSource(source, name) {
+  const start = source.search(new RegExp(`(?:async )?function ${name}\\(`));
+  if (start < 0) throw new Error(`Missing function: ${name}`);
+  return source.slice(start, source.indexOf('\n}', start) + 2);
+}
+
 async function testPassphraseValidation() {
   const { isValidSyncPassphrase, generateSyncPassphrase } = await import('../public/sync.js');
   const { BIP39_ENGLISH } = await import('../public/vendor/bip39-wordlist.js');
@@ -357,11 +364,6 @@ async function testApprovalUiFlows() {
   const { readFile } = await import('node:fs/promises');
   const { createContext, runInContext } = await import('node:vm');
   const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
-  const functionSource = name => {
-    const start = source.search(new RegExp(`(?:async )?function ${name}\\(`));
-    if (start < 0) throw new Error(`Missing app function: ${name}`);
-    return source.slice(start, source.indexOf('\n}', start) + 2);
-  };
   const elements = new Map();
   const element = id => {
     if (!elements.has(id)) elements.set(id, {
@@ -464,8 +466,8 @@ async function testApprovalUiFlows() {
     'storeRequesterKey', 'confirmPersonalDevice', 'ensurePairingRequester', 'showCvTrustGate',
     'parsePastedShareLink', 'buildContactShareUrl', 'savedLinkFromBackup', 'addContactFromPaste',
     'completePairStart', 'confirmPairJoin', 'showPairJoinError', 'createPairingGrant',
-    'publishApprovalGrant', 'isValidPeerPayload', 'connectionFromBackup', 'clearRecipientAccess']) {
-    runInContext(functionSource(name), context);
+    'publishApprovalGrant', 'isValidPeerPayload', 'connectionFromBackup']) {
+    runInContext(functionSource(source, name), context);
   }
   const importedInvite = context.savedLinkFromBackup({
     url: 'https://evil.example/card?naddr=naddr1qqpz&invite=1',
@@ -577,10 +579,14 @@ async function testApprovalUiFlows() {
     imported?.peerMode === 'approval' && imported.peerKey === null
       && context.connectionFromBackup({ id: 'c2', peerNaddr: 'peer', peerKey: null }) === null);
 
-  data.set('trust:y', 1);
-  context.clearRecipientAccess();
-  check('logout removes requester keys and trust flags only',
-    !data.has('requests') && !data.has('trust:x') && !data.has('trust:y') && data.has('lang'));
+  confirm = true;
+  let wipes = 0;
+  context.clearAccountData = () => { wipes++; };
+  context.location.reload = () => {};
+  const logout = source.indexOf("document.getElementById('btn-clear-all').addEventListener");
+  runInContext(source.slice(logout, source.indexOf('\n});', logout) + 4), context);
+  await element('btn-clear-all').handler();
+  check('logout wipes all account data', wipes === 1);
 }
 
 async function testVCardExport() {
@@ -606,22 +612,25 @@ async function testVCardExport() {
 async function testBackupFieldOwnership() {
   const { readFile } = await import('node:fs/promises');
   const { createContext, runInContext } = await import('node:vm');
-  const { mergeFieldCaches, STORAGE_KEYS } = await import('../public/utils.js');
+  const { mergeFieldCaches, STORAGE_KEYS, isSafeLinkUrl, sameSharedCardUrl } = await import('../public/utils.js');
+  const { naddrEncode, naddrDecode, CARD_KIND } = await import('../public/nostr.js');
   const approval = await import('../public/approval.js');
   const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
-  const start = source.indexOf('async function importBackup(');
 
   const mine = { id: 'mycard01', label: 'Mine', nsec: '1'.repeat(64), npub: 'pub', key: 'k', relays: ['wss://r.test'] };
-  let cards = [mine];
+  let cards = [mine], links = [];
   const context = createContext({
-    STORAGE_KEYS, mergeFieldCaches, approval, localStorage,
+    STORAGE_KEYS, mergeFieldCaches, approval, localStorage, URL,
+    isSafeLinkUrl, sameSharedCardUrl, naddrDecode, CARD_KIND, CARD_PATH: '/card', location,
     getCards: () => cards, saveCards: next => { cards = next; },
-    getDeletedCards: () => [], getSavedLinks: () => [], saveSavedLinks() {},
+    getDeletedCards: () => [], getSavedLinks: () => links, saveSavedLinks: next => { links = next; },
     getConnections: () => [], saveConnections() {},
     isValidRelayUrl: () => true, hexToBytes: v => v, derivePublicKey: () => 'pub2',
     fetchCard: async () => ({ content: '' }), DEFAULT_RELAYS: [], t: k => k, alert() {},
   });
-  runInContext(source.slice(start, source.indexOf('\n}', start) + 2), context);
+  for (const name of ['importBackup', 'savedLinkFromBackup', 'parsePastedShareLink', 'buildContactShareUrl']) {
+    runInContext(functionSource(source, name), context);
+  }
 
   const cached = id => JSON.parse(store.get(STORAGE_KEYS.fields(id)) ?? 'null')?.fn;
   const newer = Date.now() + 1000;
@@ -636,6 +645,111 @@ async function testBackupFieldOwnership() {
     { [mine.id]: { fn: 'Updated', __relayTs: newer }, newcard1: { fn: 'New', __relayTs: 1 } });
   check('backup holding the nsec restores fields for known and new cards',
     cached(mine.id) === 'Updated' && cached('newcard1') === 'New');
+
+  const naddr = naddrEncode('a'.repeat(64), 'card0001', ['wss://r.test']);
+  await context.importBackup(
+    { version: 3, cards: [], savedLinks: [{ url: `https://evil.example/card?naddr=${naddr}#KEY` }] },
+    { navigate: false });
+  check('backup import stores saved links on this origin only',
+    links.length === 1 && links[0].url === `https://nostcard.test/card?naddr=${naddr}#KEY`);
+}
+
+async function testViewerClearing() {
+  const { readFile } = await import('node:fs/promises');
+  const { createContext, runInContext } = await import('node:vm');
+  const { extractNaddrFromUrl, STORAGE_KEYS } = await import('../public/utils.js');
+  const approval = await import('../public/approval.js');
+  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const card = await readFile(new URL('../public/card.js', import.meta.url), 'utf8');
+
+  // Just enough DOM: elements remember listeners and can be swapped for a clone
+  const elements = new Map(), visibility = new Set(), timers = new Map();
+  let nextTimer = 0, opened, savedLinks = [];
+  const make = id => {
+    const el = {
+      id, textContent: '', innerHTML: '', className: '', style: {}, children: [], handlers: [],
+      classList: { add() {}, remove() {}, toggle() {} },
+      appendChild(child) { el.children.push(child); },
+      insertAdjacentElement() {},
+      addEventListener(_event, handler) { el.handlers.push(handler); },
+      click() { el.handlers.forEach(handler => handler()); },
+      querySelector: () => null, querySelectorAll: () => [],
+      cloneNode: () => make(id),
+      replaceWith(next) {
+        elements.delete('cv-btn-download'); // a real swap discards the card's children
+        elements.set(id, next);
+      },
+    };
+    return el;
+  };
+  const get = id => {
+    if (!elements.has(id)) elements.set(id, make(id));
+    return elements.get(id);
+  };
+  const addTimer = fn => { timers.set(++nextTimer, fn); return nextTimer; };
+  const dropTimer = id => timers.delete(id);
+  const document = {
+    title: '', visibilityState: 'visible', getElementById: get, querySelector: get,
+    createElement: () => make(),
+    addEventListener: (_event, handler) => visibility.add(handler),
+    removeEventListener: (_event, handler) => visibility.delete(handler),
+  };
+  const globals = {
+    document, URL, approval, extractNaddrFromUrl, STORAGE_KEYS, CARD_PATH: '/card', location,
+    window: { addEventListener() {} },
+    setTimeout: addTimer, setInterval: addTimer, clearTimeout: dropTimer, clearInterval: dropTimer,
+    t: (key, vars) => (vars?.fn ? `${key}:${vars.fn}` : key),
+    htmlEscape: s => s, formatDate: () => '', makeInitials: () => '', appendContactRows() {}, contactFieldRow() {},
+    downloadVcf() {}, applyTranslations() {}, restorePublicTraces() {}, history: { replaceState() {} },
+  };
+  const context = createContext({
+    ...globals,
+    cvCardTemplate: make('cv-screen-card'), cvStopView: null, cvViewSeq: 0, cvLastLoad: null,
+    activeCardId: null, cvReturnRoute: null,
+    getConnections: () => [], getSavedLinks: () => savedLinks, sameCardAddress: () => false,
+    renderConnectionRow() {}, showCardViewScreen: url => { opened = url; },
+  });
+  const screens = app.indexOf('const ALL_SCREENS');
+  runInContext(app.slice(screens, app.indexOf(';', screens) + 1), context);
+  for (const name of ['showScreen', 'resetCvView', 'renderCvCard', 'renderSavedLinks',
+    'ownOriginLink', 'parsePastedShareLink', 'buildContactShareUrl']) {
+    runInContext(functionSource(app, name), context);
+  }
+  const page = createContext({ ...globals, approvalSession: false, cardFullUrl: null });
+  runInContext(functionSource(card, 'renderCard'), page);
+
+  const fields = { fn: 'Alice' };
+  page.renderCard(fields, 'vcard', false, false);
+  check('public card page keeps the name out of the title', document.title === 'page.title.card');
+  elements.clear(); timers.clear(); visibility.clear();
+
+  context.cvLastLoad = { url: 'https://nostcard.test/card?naddr=x#KEY', mode: 'saved-card' };
+  context.renderCvCard(fields, 'vcard', false, false);
+  const shown = get('cv-screen-card');
+  check('public in-app view keeps the name out of the title', document.title === 'page.title.card');
+  context.showScreen('screen-cards');
+  check('leaving a public view drops its card, link, timers and listeners',
+    get('cv-screen-card') !== shown && context.cvLastLoad === null && timers.size === 0 && visibility.size === 0);
+
+  context.renderCvCard(fields, 'vcard', true, false);
+  get('cv-btn-download').click();
+  context.showScreen('screen-cards');
+  check('a pending clear-after-download cannot hit the next view', timers.size === 0);
+
+  context.renderCvCard(fields, 'vcard', true, false);
+  get('cv-btn-download').click();
+  get('cv-btn-download').click();
+  check('repeated downloads schedule a single clear', timers.size === 1);
+  [...timers.values()][0]();
+  check('the clear shows the locked message', get('cv-screen-card').innerHTML.includes('cv.kill.download'));
+
+  const naddr = 'naddr1qqpz';
+  savedLinks = [{ url: `https://evil.example/card?naddr=${naddr}#KEY` }];
+  context.renderSavedLinks();
+  const walk = el => [el, ...el.children.flatMap(walk)];
+  walk(get('saved-links-list')).find(el => el.textContent === 'btn.open').click();
+  check('a previously stored foreign link opens on this origin',
+    opened === `https://nostcard.test/card?naddr=${naddr}#KEY`);
 }
 
 async function testManifestKeepsKeysLocal() {
@@ -662,6 +776,7 @@ await testApprovalShareOutput();
 await testApprovalUiFlows();
 await testVCardExport();
 await testBackupFieldOwnership();
+await testViewerClearing();
 await testManifestKeepsKeysLocal();
 
 const failed = results.filter(r => !r.ok);

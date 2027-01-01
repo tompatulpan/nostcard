@@ -191,6 +191,7 @@ async function init() {
 const ALL_SCREENS = ['screen-setup', 'screen-cards', 'screen-editor', 'screen-saved', 'screen-card-view', 'screen-pair-start', 'screen-pair-join', 'screen-help'];
 
 function showScreen(name) {
+  if (name !== 'screen-card-view') resetCvView();
   for (const s of ALL_SCREENS) {
     document.getElementById(s).classList.toggle('hidden', s !== name);
   }
@@ -2006,34 +2007,35 @@ document.getElementById('cv-btn-back-error').addEventListener('click', () => {
   go(activeCardId ? `/editor/${activeCardId}` : cvReturnRoute);
 });
 
+// Pristine copy of the viewer card. Showing a card and clearing it both rewrite
+// this subtree, so every view starts from a fresh clone.
+const cvCardTemplate = document.getElementById('cv-screen-card').cloneNode(true);
+let cvStopView = null; // stops the current view's timers and listeners
+let cvViewSeq = 0;
+
+/** Discard the current view: card contents, timers, listeners and the link. */
+function resetCvView() {
+  cvViewSeq++;
+  cvStopView?.();
+  cvStopView = null;
+  cvLastLoad = null;
+  const fresh = cvCardTemplate.cloneNode(true);
+  applyTranslations(fresh);
+  document.getElementById('cv-screen-card').replaceWith(fresh);
+  document.getElementById('cv-btn-trusted').onclick = null;
+  document.getElementById('cv-btn-public').onclick = null;
+}
+
 async function showCardViewScreen(url, mode) {
+  resetCvView();
+  const seq = cvViewSeq;
   cvLastLoad = { url, mode };
   showScreen('screen-card-view');
 
-  // Reset inline viewer state
+  // Reset inline viewer state (the card itself is already a fresh clone)
   document.getElementById('cv-screen-loading').classList.remove('hidden');
   document.getElementById('cv-screen-trust').classList.add('hidden');
   document.getElementById('cv-screen-error').classList.add('hidden');
-  document.getElementById('cv-screen-card').classList.add('hidden');
-  document.getElementById('cv-contact-fields').innerHTML = '';
-  document.getElementById('cv-contact-avatar').textContent = '';
-  document.getElementById('cv-contact-fn').textContent     = '';
-  document.getElementById('cv-card-full-url').value = '';
-  document.getElementById('cv-public-mode-banner').classList.add('hidden');
-  document.getElementById('cv-btn-done').classList.add('hidden');
-  document.getElementById('cv-btn-save-link').classList.add('hidden');
-  document.getElementById('cv-btn-download').style.display = '';
-
-  // Reset the bookmark hint: clear any public-mode overrides from a previous
-  // open and re-hide the public warning (trusted opens show the instructions).
-  const cvHint = document.querySelector('.cv-update-hint');
-  if (cvHint) {
-    cvHint.querySelectorAll('.update-hint-title, .update-hint-body').forEach(el => {
-      el.style.display = '';
-    });
-    const cvWarning = cvHint.querySelector('.public-warning');
-    if (cvWarning) cvWarning.classList.add('hidden');
-  }
 
   // Parse url
   const urlObj  = new URL(url);
@@ -2131,6 +2133,9 @@ async function showCardViewScreen(url, mode) {
     return;
   }
 
+  // The user left, or opened another card, while this one was loading
+  if (seq !== cvViewSeq) return;
+
   if (mode !== 'owner-preview') vcardText = toDisplayedVCard(vcardText);
   const fields = parseVCard(vcardText);
 
@@ -2223,7 +2228,10 @@ function autoSaveLink(url, label, relayTs) {
 
 function renderCvCard(fields, vcardText, trusted, ownerPreview) {
   document.getElementById('cv-screen-loading').classList.add('hidden');
-  document.title = t('page.title.card.loaded', { fn: fields.fn || t('cv.contact.fallback') });
+  // A public device must not get the contact's name into its title or history
+  document.title = trusted
+    ? t('page.title.card.loaded', { fn: fields.fn || t('cv.contact.fallback') })
+    : t('page.title.card');
 
   const initials = makeInitials(fields.fn || '');
   document.getElementById('cv-contact-avatar').textContent = initials;
@@ -2241,11 +2249,15 @@ function renderCvCard(fields, vcardText, trusted, ownerPreview) {
   const container = document.getElementById('cv-contact-fields');
   appendContactRows(container, fields, contactFieldRow, { typeLabel: type => t('field.type.' + type) });
 
+  let cvDownloadTimer = null;
   const dlBtn = document.getElementById('cv-btn-download');
   if (trusted) {
     dlBtn.addEventListener('click', () => {
       downloadVcf(vcardText, fields.fn);
-      if (!ownerPreview) setTimeout(() => cvKill('download'), 3000);
+      if (!ownerPreview) {
+        clearTimeout(cvDownloadTimer);
+        cvDownloadTimer = setTimeout(() => cvKill('download'), 3000);
+      }
     });
   } else {
     dlBtn.style.display = 'none';
@@ -2318,18 +2330,21 @@ function renderCvCard(fields, vcardText, trusted, ownerPreview) {
     cvKillTimer = setTimeout(() => cvKill('timeout'), AUTO_KILL_MS);
   }
 
-  function cvKill(reason) {
+  cvStopView = () => {
     document.removeEventListener('visibilitychange', onVisibility);
-    if (cvKillTimer)          clearTimeout(cvKillTimer);
-    if (cvCountdownInterval)  clearInterval(cvCountdownInterval);
+    clearTimeout(cvDownloadTimer);
+    clearTimeout(cvKillTimer);
+    clearInterval(cvCountdownInterval);
     vcardText = '';
-    cvLastLoad = null;
+  };
+
+  function cvKill(reason) {
+    resetCvView();
     document.title = t('page.title.index');
-    document.getElementById('cv-card-full-url').value = '';
     const section = document.getElementById('cv-screen-card');
-    if (!section) return;
     const msgs = { manual: t('cv.kill.manual'), download: t('cv.kill.download'), 'tab-hidden': t('cv.kill.tab'), timeout: t('cv.kill.timeout') };
     section.innerHTML = `<div class="card-panel centered"><div style="font-size:3rem">🔒</div><h2>${htmlEscape(msgs[reason] || t('cv.kill.manual'))}</h2><p class="muted">${htmlEscape(t('cv.kill.detail'))}</p></div>`;
+    section.classList.remove('hidden');
   }
 
   if (typeof window.qrcode !== 'undefined') {
@@ -2498,16 +2513,6 @@ document.getElementById('btn-clear-all').addEventListener('click', async () => {
   location.reload();
 });
 
-/** Forget access to other people's cards: requester keys and device-trust flags. */
-function clearRecipientAccess() {
-  localStorage.removeItem(STORAGE_KEYS.requests);
-  const trustPrefix = STORAGE_KEYS.trust('');
-  const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i));
-  for (const key of keys) {
-    if (key.startsWith(trustPrefix)) localStorage.removeItem(key);
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Advanced menu (Sync, Backup, Restore, Log out)
 // ---------------------------------------------------------------------------
@@ -2576,7 +2581,7 @@ function renderSavedLinks() {
     const openBtn = document.createElement('button');
     openBtn.className   = 'btn btn-primary btn-sm';
     openBtn.textContent = t('btn.open');
-    openBtn.addEventListener('click', () => { cvReturnRoute = '/saved'; showCardViewScreen(link.url, 'saved-card'); });
+    openBtn.addEventListener('click', () => { cvReturnRoute = '/saved'; showCardViewScreen(ownOriginLink(link.url), 'saved-card'); });
 
     // TODO This copy-button might not be a good solution due to potential security concerns with the clipboard and user experience issues.
     // const copyBtn = document.createElement('button');
@@ -2666,6 +2671,12 @@ function parsePastedShareLink(raw) {
 function buildContactShareUrl({ naddr, key, invite }) {
   if (invite) return approval.buildInviteUrl(location.origin, CARD_PATH, encodeURIComponent(naddr));
   return `${location.origin}${CARD_PATH}?naddr=${encodeURIComponent(naddr)}#${encodeURIComponent(key)}`;
+}
+
+/** Links restored by older versions can point at another site; open them on this one. */
+function ownOriginLink(url) {
+  const parsed = parsePastedShareLink(url);
+  return parsed && (parsed.key || parsed.invite) ? buildContactShareUrl(parsed) : url;
 }
 
 function savedLinkFromBackup(item) {
