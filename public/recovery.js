@@ -2,11 +2,12 @@
  * recovery.js — per-card ownership recovery via a passphrase
  *
  * Scenario solved: browser storage wiped, no backup, no sync — but the owner
- * still holds the card's share link (naddr + read key). While the card was
- * still owned, a recovery passphrase can be set (editor → 🛟 Recovery
+ * still holds the card's share or approval invite link (naddr). While the
+ * card was still owned, a recovery passphrase can be set (editor → 🛟 Recovery
  * passphrase): it publishes an encrypted copy of the card's signing key
- * (nsec) to the card's own relays. The share link plus the passphrase then
- * restore full ownership (edit, rotate key, delete) on any device.
+ * (nsec) to the card's own relays. The link plus the passphrase then restore
+ * full ownership (edit, rotate key, delete) on any device. Approval cards
+ * additionally restore their AES key and access lists from owner state.
  *
  * Event: kind RECOVERY_KIND (addressable), same d-tag as the card event,
  * signed by the card's nsec. Content is JSON:
@@ -28,11 +29,12 @@
  *     card. The passphrase must never be shared with card recipients.
  */
 
-import { deriveRecoveryKey, RECOVERY_KDF_PARAMS, encryptVCard, decryptVCard } from './crypto.js';
+import { deriveRecoveryKey, RECOVERY_KDF_PARAMS, encryptVCard, decryptVCard, fragmentToKey } from './crypto.js';
 import {
-  publishRecoveryEvent, fetchRecoveryEvents, deleteRecoveryEvent,
+  publishRecoveryEvent, fetchRecoveryEvents, deleteRecoveryEvent, fetchOwnerState,
   derivePublicKey,
 } from './nostr.js';
+import * as approval from './approval.js';
 import { generateSyncPassphrase, isValidSyncPassphrase } from './sync.js';
 import { bytesToHex, hexToBytes, bytesToBase64url, base64urlToBytes } from './utils.js';
 
@@ -112,6 +114,60 @@ export async function recoverCardSecret(relays, npub, cardId, passphrase) {
     }
   }
   throw passphraseErr || newestErr;
+}
+
+/**
+ * Recover the current AES key and approval list from the card's owner-state
+ * event. This is the keyless-invite counterpart to restoring a secret link.
+ *
+ * @param {string[]} relays
+ * @param {string} npub
+ * @param {string} cardId
+ * @param {Uint8Array} nsecBytes recovered card signing key
+ * @returns {Promise<object>}
+ */
+export async function recoverApprovalState(relays, npub, cardId, nsecBytes) {
+  if (derivePublicKey(nsecBytes) !== npub) {
+    throw recoveryError('key-mismatch', 'Recovered key does not match the card address');
+  }
+
+  const event = await fetchOwnerState(relays, npub, cardId);
+  if (!event) throw recoveryError('no-owner-state', 'No approval owner state found for this card');
+
+  const selfCk = approval.conversationKeyFor(nsecBytes, npub);
+  const payload = approval.decryptPayload(selfCk, event.content);
+  if (!payload
+      || payload.v !== approval.PAYLOAD_VERSION
+      || payload.cardId !== cardId
+      || typeof payload.key !== 'string'
+      || !/^[A-Za-z0-9_-]{43}$/.test(payload.key)
+      || !Number.isSafeInteger(payload.keyVersion)
+      || payload.keyVersion < 1
+      || !Array.isArray(payload.approved)
+      || !Array.isArray(payload.revoked)) {
+    throw recoveryError('bad-owner-state', 'Malformed approval owner state');
+  }
+
+  const fields = approval.approvalFieldsFromBackup({ ...payload, mode: 'approval' });
+  if (fields.approved.length !== payload.approved.length
+      || fields.revoked.length !== payload.revoked.length) {
+    throw recoveryError('bad-owner-state', 'Malformed approval access list');
+  }
+  try {
+    await fragmentToKey(payload.key);
+  } catch {
+    throw recoveryError('bad-owner-state', 'Malformed approval encryption key');
+  }
+
+  const revokedPubs = new Set(fields.revoked.map(entry => entry.pub));
+  return {
+    mode: 'approval',
+    key: payload.key,
+    keyVersion: payload.keyVersion,
+    approved: fields.approved.filter(entry => !revokedPubs.has(entry.pub)),
+    revoked: fields.revoked,
+    ignored: fields.ignored,
+  };
 }
 
 function recoveryError(code, message) {

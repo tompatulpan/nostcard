@@ -36,7 +36,7 @@ import { generateKeypair, derivePublicKey, parseSecretKey, publishCard, fetchCar
 import * as approval from './approval.js';
 import { initI18n, t, setLang, getCurrentLang, applyTranslations, formatDate } from './i18n.js';
 import { generateSyncPassphrase, deriveSyncIdentity, isValidSyncPassphrase, pushSyncData, pullSyncData, deleteSyncData } from './sync.js';
-import { generateRecoveryPassphrase, isValidRecoveryPassphrase, setRecoveryData, recoverCardSecret, removeRecoveryData } from './recovery.js';
+import { generateRecoveryPassphrase, isValidRecoveryPassphrase, setRecoveryData, recoverCardSecret, recoverApprovalState, removeRecoveryData } from './recovery.js';
 import { generatePairingCode, derivePairingIdentity, publishPairingPayload, fetchPairingPayload, cleanupPairing, PAIR_TTL_MS } from './pairing.js';
 import {
   STORAGE_KEYS, readJson, writeJson, secureReadJson, secureWriteJson,
@@ -2516,7 +2516,7 @@ document.getElementById('paste-contact-key-input').addEventListener('keydown', e
 });
 
 /**
- * Parse any pasted share-link variant into { naddr, key }. The key is null
+ * Parse any pasted share-link variant into { naddr, key, invite }. The key is null
  * for part 1 of a two-part share (a base link or a bare card address with no
  * #key) — the recipient is then asked to paste part 2 separately. Returns
  * null when the text identifies no card at all. Key-only pastes are still
@@ -2529,7 +2529,7 @@ function parsePastedShareLink(raw) {
   // Compact form: naddr#key — or a bare naddr (part 1 without the key)
   const compact = text.match(/^(naddr1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]+)(?:#([A-Za-z0-9_-]+))?$/i);
   if (compact) {
-    return { naddr: compact[1].toLowerCase(), key: compact[2] || null };
+    return { naddr: compact[1].toLowerCase(), key: compact[2] || null, invite: false };
   }
 
   let urlObj;
@@ -2539,10 +2539,11 @@ function parsePastedShareLink(raw) {
   if (!naddr) return null;
   // Part 1 of a two-part share carries no #key — the key is pasted separately
   const fragment = urlObj.hash.slice(1);
-  if (!fragment) return { naddr, key: null };
+  const invite = urlObj.searchParams.get('invite') === '1';
+  if (!fragment) return { naddr, key: null, invite };
   let key = fragment;
   try { key = decodeURIComponent(fragment); } catch { /* keep raw — base64url needs no decoding */ }
-  return { naddr, key };
+  return { naddr, key, invite };
 }
 
 /** Rebuild a share URL on this origin from a card address + key. */
@@ -3871,11 +3872,12 @@ document.getElementById('btn-recover-confirm').addEventListener('click', async (
   const err        = (key) => setRecoverStatus(t(key), true);
 
   const parsed = parsePastedShareLink(linkInput.value);
-  if (!parsed || !parsed.naddr || !parsed.key) return err('recover.error.link');
+  if (!parsed || !parsed.naddr) return err('recover.error.link');
 
   let decoded;
   try { decoded = naddrDecode(parsed.naddr); }
   catch { return err('recover.error.link'); }
+  if ((!parsed.key || parsed.invite) && decoded.kind !== CARD_KIND) return err('recover.error.link');
 
   const passphrase = passInput.value.trim();
   if (!passphrase) return err('recover.error.weak');
@@ -3909,37 +3911,48 @@ document.getElementById('btn-recover-confirm').addEventListener('click', async (
       return;
     }
 
-    // The link's read key restores the local AES key; the card event refills
-    // the fields cache. If the card exists but the link's key can't decrypt
-    // it, the key was rotated after this link was shared — saving with the
-    // stale key would break everyone holding the newer link, so stop here.
+    const existing = getCards().find(c => c.id === decoded.identifier);
+    if (existing && existing.nsec !== nsecHex) return err('recover.error.cardConflict');
+
+    // A keyless approval invite gets its current AES key and access lists from
+    // the owner-state event; a secret link keeps the legacy recovery flow.
+    const approvalInvite = !parsed.key || parsed.invite;
+    const approvalState = !approvalInvite
+      ? null
+      : await recoverApprovalState(relays, decoded.pubkey, decoded.identifier, nsecBytes);
+    const recoveredKey = approvalState?.key || parsed.key;
+
     let fields = null;
     let event  = null;
     try {
       event = await fetchCard(relays, decoded.pubkey, decoded.identifier);
-    } catch { /* relay hiccup — card still recoverable */ }
+    } catch (fetchError) {
+      if (approvalState) throw fetchError;
+    }
+    if (approvalState && !event) return err('recover.error.cardUnavailable');
     if (event) {
       try {
-        const aesKey = await fragmentToKey(parsed.key);
+        const aesKey = await fragmentToKey(recoveredKey);
         fields = parseVCard(await decryptVCard(event.content, aesKey));
         fields.__relayTs = event.created_at ? event.created_at * 1000 : Date.now();
       } catch {
-        return err('recover.error.keyRotated');
+        return err(approvalState ? 'recover.error.approvalCardMismatch' : 'recover.error.keyRotated');
       }
     }
 
     const cards   = getCards();
     const idx     = cards.findIndex(c => c.id === decoded.identifier);
-    const existing = idx >= 0 ? cards[idx] : null;
+    const existingCard = idx >= 0 ? cards[idx] : null;
     const cardObj = {
-      ...existing,
+      ...existingCard,
       id:       decoded.identifier,
-      label:    existing?.label || fields?.fn || t('recover.default.label'),
+      label:    existingCard?.label || fields?.fn || t('recover.default.label'),
       nsec:     nsecHex,
       npub:     decoded.pubkey,
-      key:      parsed.key,
-      relays:   [...new Set([...(existing?.relays || []), ...relays])],
+      key:      recoveredKey,
+      relays:   [...new Set([...(existingCard?.relays || []), ...relays])],
       recovery: true,  // the blob we just decrypted is live on the relays
+      ...(approvalState || {}),
     };
     if (existing) cards[idx] = cardObj; else cards.push(cardObj);
     saveCards(cards);
@@ -3949,7 +3962,7 @@ document.getElementById('btn-recover-confirm').addEventListener('click', async (
     linkInput.value = '';
     passInput.value = '';
     document.getElementById('modal-recover').classList.add('hidden');
-    alert(t('recover.status.done', { label: cardObj.label }));
+    alert(t(approvalState ? 'recover.status.done.approval' : 'recover.status.done', { label: cardObj.label }));
     go('/cards');
   } catch (e) {
     reportError(e, 'app.recover-card');
@@ -3961,6 +3974,7 @@ document.getElementById('btn-recover-confirm').addEventListener('click', async (
     if (e?.code === 'no-recovery')       err('recover.error.none');
     else if (e?.code === 'bad-passphrase' || e?.code === 'key-mismatch') err('recover.error.passphrase');
     else if (e?.code === 'bad-format')   err('recover.error.none');
+    else if (e?.code === 'no-owner-state' || e?.code === 'bad-owner-state') err('recover.error.ownerState');
     else                                 err('recover.error.network');
   } finally {
     btn.disabled = false;

@@ -1,9 +1,9 @@
 # Approval sharing (proposal)
 
-**Status:** build steps 1–2 implemented. New approval cards are enabled;
-revoke/rotate is retryable and publishes per-recipient grants, the new card,
-and empty grants for revoked recipients. Recovery, multi-owner recovery, and
-pairing remain proposals. See the build order table for what remains.
+**Status:** build steps 1–3 implemented. New approval cards are enabled;
+revoke/rotate is retryable, and a keyless invite plus recovery passphrase can
+restore the owner key and current approval list on another device. Pairing
+remains a proposal. See the build order table for what remains.
 
 ## Goal
 
@@ -163,6 +163,23 @@ Revoking stops access to **future** versions. It cannot remove what the person a
 
 Switching back is not supported. Create a new card instead.
 
+### Recover an approval card on another device
+
+1. Paste the keyless approval invite link and enter the card's recovery
+   passphrase in **Advanced → Recover card**.
+2. Recover the signing key from the passphrase-protected recovery event.
+3. Read and verify owner state on every configured relay. If any relay cannot
+   complete its read with EOSE, stop without importing partial access state.
+4. Decrypt the owner state locally and validate its card ID, key and access
+   lists. Use that key to decrypt the current card event before saving the
+   recovered card and fields on this device.
+
+The invite link alone is not enough to recover ownership. The passphrase must
+remain private from recipients; together they grant full control of the card.
+Concurrent changes from two owner devices can still race. If sync merges a
+revocation that the winning key version did not apply, rotate again before
+sharing updates.
+
 ## Changes by file
 
 | File | Change |
@@ -170,8 +187,9 @@ Switching back is not supported. Create a new card instead.
 | `vendor-entry.js` | `export * as nip44 from 'nostr-tools/nip44';`, then `npm run build:vendor` |
 | `public/nostr.js` | New kinds; publish and fetch for request, grant and state |
 | `public/approval.js` (new) | Grant tag, codes, payload encryption and checks, state merge |
+| `public/recovery.js` | Recover the owner signing key and approval state from an invite plus passphrase |
 | `public/card.js`, `card.html` | `invite=1` branch before `openCard`; request and waiting screens |
-| `public/app.js` | Mode choice on create; access panel; share dialog; rotate; backup, restore and sync |
+| `public/app.js` | Mode choice on create; access panel; share dialog; rotate; invite-based recovery; backup, restore and sync |
 | `public/utils.js` | `STORAGE_KEYS.requests` |
 | `public/i18n.js`, `public/locales/` | New strings, English and Swedish |
 | `tests/security-tests.js` | Tests listed below |
@@ -189,7 +207,7 @@ These are places where the current code assumes every card has a secret link.
 - **Links with a key are built in several places:** `buildShareUrl`, `buildDownloadUrl`, the compact and split fields in `openShareModal`, and the QR code. Approval cards show only the invite link and its QR code.
 - **Pairing sends the card key** (`beginPairStart`, `confirmPairJoin`). Hide approval cards from the pairing card picker until pairing can create a grant instead.
 - **The in-app contact viewer expects a key.** `card.js` auto-saves links, and `app.js` asks for a key when one is missing. Do not auto-save invite links until the viewer handles them.
-- **Recovery needs a link with `#key`.** For approval cards it has to accept the invite link and read the key from the owner state.
+- **Approval recovery must not require `#key`.** It recovers the signing key with the recovery passphrase, then reads the current AES key and approved/revoked lists from owner state.
 - **Interrupted rotations** persist as `rotationPending` in backups and sync. A retry reuses the pending key/version unless merge conflict requires a fresh key.
 - **Card identity.** Require a new key pair for approval cards, not an imported personal `nsec`.
 
@@ -206,7 +224,7 @@ Revocation must not claim success when nothing was published. Link-mode key rota
 | 0 | Publish result fix (**done**) | An unreachable relay is shown as failed | done |
 | 1 | New approval cards: request, codes, approve, read. Backup and restore keep the fields. Pairing remains unavailable | A second browser reads the card only after approval, also after the owner restores a backup | implemented — `public/approval.js`, kinds 36352–36354 in `public/nostr.js`, invite flow in `public/card.js`, access panel in `public/app.js`, covered by `tests/security-tests.js` and `tools/smoke-approval.mjs`. Browser-UI pass still pending |
 | 2 | Revoke and rotate, merge rules | A revoked browser cannot read the next update; others can | implemented — ordered, retryable publication; sync merge marks stale/conflicting revocations for another rotation; covered by `tests/security-tests.js` and `tools/smoke-approval.mjs` |
-| 3 | Owner state event, recovery, two owner devices | Recovery with invite link and passphrase restores the approved list | proposal (owner state is already published on approve; recovery/two-device use is not) |
+| 3 | Owner state event, recovery, two owner devices | Recovery with invite link and passphrase restores the approved list | implemented — keyless invite recovery restores the owner key, current card key and access lists from verified relay events; covered by `tools/smoke-approval.mjs` |
 | 4 | Switch existing cards, in-app contacts, in-person pairing as approval | Pairing creates a grant without sending the card key | proposal |
 
 Release to real users after step 2.
@@ -218,6 +236,7 @@ Release to real users after step 2.
 - Codes are stable for a key and differ between keys.
 - Backup and restore keep `mode` and the access lists.
 - Merge: a revoked key stays revoked, and the higher `keyVersion` wins.
+- Recovery from an approval invite and passphrase restores the current owner state and approved list.
 - Share output for an approval card never contains the AES key.
 - The grant tag cannot be computed from public values.
 

@@ -1,16 +1,17 @@
 /**
- * smoke-approval.mjs — end-to-end offline test of approval sharing (build steps 1–2)
+ * smoke-approval.mjs — end-to-end offline test of approval sharing (build steps 1–3)
  *
  * Spawns tools/test-relay.mjs and drives the real nostr.js + approval.js
  * layers through the full flow from docs/approval-sharing.md:
  *
  *   owner creates card → recipients request access → owner verifies the
  *   six-word code and approves → recipients read the card → owner revokes
- *   one recipient and rotates the key.
+ *   one recipient and rotates the key → a second device recovers the owner
+ *   key and access list using an invite and recovery passphrase.
  *
  * Verifies approval and rotation: the card is unreadable before approval,
- * approved recipients can read it, and a revoked recipient cannot read its
- * next version.
+ * approved recipients can read it, a revoked recipient cannot read the next
+ * version, and recovery restores current owner state.
  *
  * No test framework: `node tools/smoke-approval.mjs`
  *
@@ -54,6 +55,7 @@ try {
   const { generateKey, encryptVCard, decryptVCard, keyToFragment, fragmentToKey } = await import('../public/crypto.js');
   const { finalizeEvent } = await import('../public/vendor/nostr-tools.js');
   const approval = await import('../public/approval.js');
+  const recovery = await import('../public/recovery.js');
 
   const relays = [RELAY_URL];
   const noFallback = { fallbackRelays: [] };
@@ -239,6 +241,27 @@ try {
     rotatedOwnerState?.created_at < bertilAfterRotate?.created_at
       && bertilAfterRotate?.created_at < rotatedCard?.created_at
       && rotatedCard?.created_at < annaAfterRevoke?.created_at);
+
+  // --- a second owner device restores approval state from an invite link ------
+
+  const recoveryPassphrase = recovery.generateRecoveryPassphrase();
+  const recoveryResults = await recovery.setRecoveryData(relays, cardNsec, cardId, recoveryPassphrase);
+  check('owner recovery event published', recoveryResults.some(result => result.ok));
+  const recoveredNsec = await recovery.recoverCardSecret(relays, cardPub, cardId, recoveryPassphrase);
+  check('recovery passphrase restores the card signing key',
+    Buffer.from(recoveredNsec).equals(Buffer.from(cardNsec)));
+  const restoredApproval = await recovery.recoverApprovalState(relays, cardPub, cardId, recoveredNsec);
+  check('keyless invite recovery restores current key and access lists',
+    restoredApproval.mode === 'approval'
+      && restoredApproval.key === newKeyFrag
+      && restoredApproval.keyVersion === 2
+      && restoredApproval.approved.length === 1
+      && restoredApproval.approved[0].pub === bertilPub
+      && restoredApproval.revoked.some(entry => entry.pub === annaPub));
+  let missingOwnerStateCode = null;
+  try { await recovery.recoverApprovalState(relays, cardPub, 'missing1', recoveredNsec); }
+  catch (error) { missingOwnerStateCode = error.code; }
+  check('keyless recovery rejects cards with no owner state', missingOwnerStateCode === 'no-owner-state');
 
   console.log(failures === 0 ? '\nsmoke-approval: all checks passed' : `\nsmoke-approval: ${failures} FAILED`);
   process.exitCode = failures === 0 ? 0 : 1;
