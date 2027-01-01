@@ -1,20 +1,21 @@
 /**
- * smoke-approval.mjs — end-to-end offline test of approval sharing (build step 1)
+ * smoke-approval.mjs — end-to-end offline test of approval sharing (build steps 1–2)
  *
  * Spawns tools/test-relay.mjs and drives the real nostr.js + approval.js
  * layers through the full flow from docs/approval-sharing.md:
  *
- *   owner creates card → recipient requests access → owner fetches the
- *   request, verifies the six-word code, approves (grant + owner state) →
- *   recipient fetches the grant, decrypts the key and reads the card.
+ *   owner creates card → recipients request access → owner verifies the
+ *   six-word code and approves → recipients read the card → owner revokes
+ *   one recipient and rotates the key.
  *
- * Verifies the step-1 "done when": the card is unreadable before approval
- * and readable after — and unreadable for a third party even then.
+ * Verifies approval and rotation: the card is unreadable before approval,
+ * approved recipients can read it, and a revoked recipient cannot read its
+ * next version.
  *
  * No test framework: `node tools/smoke-approval.mjs`
  *
  * Not covered here: the browser UI (card.html/app.js screens need a real
- * browser) and revocation/rotation (build step 2).
+ * browser).
  */
 
 import { spawn } from 'node:child_process';
@@ -51,6 +52,7 @@ try {
     publishGrant, fetchGrant, publishOwnerState, fetchOwnerState,
   } = await import('../public/nostr.js');
   const { generateKey, encryptVCard, decryptVCard, keyToFragment, fragmentToKey } = await import('../public/crypto.js');
+  const { finalizeEvent } = await import('../public/vendor/nostr-tools.js');
   const approval = await import('../public/approval.js');
 
   const relays = [RELAY_URL];
@@ -80,6 +82,8 @@ try {
   const tagAnna = await approval.grantTag(ckAnna, cardId);
   const grantBefore = await fetchGrant(relays, cardPub, tagAnna, noFallback);
   check('no grant before approval', grantBefore === null);
+  check('a completed relay read proves owner state is absent',
+    await fetchOwnerState(relays, cardPub, 'missing1') === null);
 
   // --- owner fetches the request, reads the name, checks the code --------------
 
@@ -101,25 +105,55 @@ try {
   const tagOwner = await approval.grantTag(ckOwner, cardId);
   check('both sides compute the same grant tag', tagOwner === tagAnna);
 
-  const grantContent = approval.encryptPayload(ckOwner, {
-    v: 1, cardId, key: keyFrag, keyVersion: 1,
-  });
-  const grantResults = await publishGrant(relays, cardNsec, tagOwner, grantContent);
-  check('grant published', grantResults.some(r => r.ok));
+  const { nsec: bertilNsec, npub: bertilPub } = generateKeypair();
+  const ckBertil = approval.conversationKeyFor(bertilNsec, cardPub);
+  const tagBertil = await approval.grantTag(ckBertil, cardId);
+  const ownerCkBertil = approval.conversationKeyFor(cardNsec, bertilPub);
+  const baseTimestamp = Math.floor(Date.now() / 1000) + 10;
 
   const selfCk = approval.conversationKeyFor(cardNsec, cardPub);
   const stateContent = approval.encryptPayload(selfCk, {
-    v: 1, key: keyFrag, keyVersion: 1,
-    approved: [{ pub: annaPub, name: 'Anna', approvedAt: new Date().toISOString() }],
+    v: 1, cardId, key: keyFrag, keyVersion: 1,
+    approved: [
+      { pub: annaPub, name: 'Anna', approvedAt: new Date().toISOString() },
+      { pub: bertilPub, name: 'Bertil', approvedAt: new Date().toISOString() },
+    ],
     revoked: [],
   });
-  const stateResults = await publishOwnerState(relays, cardNsec, cardId, stateContent);
+  const reversedStateContent = approval.encryptPayload(selfCk, {
+    v: 1, cardId, key: keyFrag, keyVersion: 1,
+    approved: [
+      { pub: bertilPub, name: 'Bertil', approvedAt: new Date().toISOString() },
+      { pub: annaPub, name: 'Anna', approvedAt: new Date().toISOString() },
+    ],
+    revoked: [],
+  });
+  const stateResults = await publishOwnerState(relays, cardNsec, cardId, stateContent, baseTimestamp);
   check('owner state published', stateResults.some(r => r.ok));
+  const tiedStateResults = await publishOwnerState(relays, cardNsec, cardId, reversedStateContent, baseTimestamp);
+  check('same-second owner state replacement published', tiedStateResults.some(r => r.ok));
+  const tiedCandidates = [stateContent, reversedStateContent].map(content => finalizeEvent({
+    kind: 36354, created_at: baseTimestamp, tags: [['d', cardId]], content,
+  }, cardNsec));
+  const expectedTiedContent = tiedCandidates.sort((a, b) => a.id.localeCompare(b.id))[0].content;
 
-  const state = await fetchOwnerState(relays, cardPub, cardId, noFallback);
+  const grantContent = approval.encryptPayload(ckOwner, {
+    v: 1, cardId, key: keyFrag, keyVersion: 1,
+  });
+  const grantResults = await publishGrant(relays, cardNsec, tagOwner, grantContent, baseTimestamp + 1);
+  check('Anna grant published', grantResults.some(r => r.ok));
+  const bertilGrantContent = approval.encryptPayload(ownerCkBertil, {
+    v: 1, cardId, key: keyFrag, keyVersion: 1,
+  });
+  const bertilGrantResults = await publishGrant(relays, cardNsec, tagBertil, bertilGrantContent, baseTimestamp + 2);
+  check('Bertil grant published', bertilGrantResults.some(r => r.ok));
+
+  const state = await fetchOwnerState(relays, cardPub, cardId);
   const statePayload = state && approval.decryptPayload(selfCk, state.content);
+  check('owner state same-timestamp tie resolves deterministically',
+    state?.content === expectedTiedContent);
   check('owner state round-trips with the approved list',
-    statePayload?.approved?.length === 1 && statePayload.approved[0].pub === annaPub);
+    statePayload?.approved?.length === 2 && statePayload.approved.some(entry => entry.pub === annaPub));
 
   // --- after approval: Anna reads the card ---------------------------------------
 
@@ -147,6 +181,64 @@ try {
   // --- owner state is not readable by non-owners ------------------------------------
 
   check('third party cannot decrypt the owner state', approval.decryptPayload(ckEve, state.content) === null);
+
+  // --- revoke Anna and rotate the card; publish strictly later replacements -----
+
+  const newAesKey = await generateKey();
+  const newKeyFrag = await keyToFragment(newAesKey);
+  const newVCard = 'BEGIN:VCARD\nVERSION:4.0\nFN:Alice Smith Updated\nTEL:+123456\nEND:VCARD';
+  const newBlob = await encryptVCard(newVCard, newAesKey);
+  const revokedAt = new Date().toISOString();
+  const rotatedStateContent = approval.encryptPayload(selfCk, {
+    v: 1,
+    cardId,
+    key: newKeyFrag,
+    keyVersion: 2,
+    approved: [{ pub: bertilPub, name: 'Bertil', approvedAt: new Date().toISOString() }],
+    revoked: [{ pub: annaPub, name: 'Anna', revokedAt }],
+  });
+
+  const rotatedStateResults = await publishOwnerState(
+    relays, cardNsec, cardId, rotatedStateContent, baseTimestamp + 3
+  );
+  const rotatedBertilGrant = approval.encryptPayload(ownerCkBertil, {
+    v: 1, cardId, key: newKeyFrag, keyVersion: 2,
+  });
+  const rotatedGrantResults = await publishGrant(
+    relays, cardNsec, tagBertil, rotatedBertilGrant, baseTimestamp + 4
+  );
+  const rotatedCardResults = await publishCard(
+    relays, cardNsec, cardId, newBlob, baseTimestamp + 5
+  );
+  const revokedMarkerResults = await publishGrant(
+    relays, cardNsec, tagOwner, '', baseTimestamp + 6
+  );
+
+  check('rotation owner state published', rotatedStateResults.some(r => r.ok));
+  check('approved recipient receives the rotated grant', rotatedGrantResults.some(r => r.ok));
+  check('new card version published', rotatedCardResults.some(r => r.ok));
+  check('revoked recipient marker published', revokedMarkerResults.some(r => r.ok));
+
+  const annaAfterRevoke = await fetchGrant(relays, cardPub, tagAnna, noFallback);
+  check('revoked recipient fetches the empty access-removed marker', annaAfterRevoke?.content === '');
+  const bertilAfterRotate = await fetchGrant(relays, cardPub, tagBertil, noFallback);
+  const bertilPayload = bertilAfterRotate && approval.decryptPayload(ckBertil, bertilAfterRotate.content);
+  check('remaining recipient receives the version 2 key', bertilPayload?.key === newKeyFrag && bertilPayload.keyVersion === 2);
+
+  const rotatedCard = await fetchCard(relays, cardPub, cardId, noFallback);
+  const annaStillHasOldKey = await fragmentToKey(keyFrag);
+  let annaCanReadFutureVersion = true;
+  try { await decryptVCard(rotatedCard.content, annaStillHasOldKey); }
+  catch { annaCanReadFutureVersion = false; }
+  check('revoked recipient cannot read the next card version', !annaCanReadFutureVersion);
+  const bertilNewKey = await fragmentToKey(bertilPayload.key);
+  check('remaining approved recipient reads the next card version',
+    await decryptVCard(rotatedCard.content, bertilNewKey) === newVCard);
+  const rotatedOwnerState = await fetchOwnerState(relays, cardPub, cardId);
+  check('rotation replacement timestamps are strictly increasing',
+    rotatedOwnerState?.created_at < bertilAfterRotate?.created_at
+      && bertilAfterRotate?.created_at < rotatedCard?.created_at
+      && rotatedCard?.created_at < annaAfterRevoke?.created_at);
 
   console.log(failures === 0 ? '\nsmoke-approval: all checks passed' : `\nsmoke-approval: ${failures} FAILED`);
   process.exitCode = failures === 0 ? 0 : 1;

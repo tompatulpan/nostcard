@@ -273,12 +273,15 @@ async function testApprovalBackupAndMerge() {
     approved: [{ pub: pubA, name: 'Anna', approvedAt: '2026-01-01T00:00:00Z' }, { pub: 'not-hex', name: 'Eve' }],
     revoked:  [{ pub: pubB, revokedAt: '2026-01-02T00:00:00Z' }],
     ignored:  [pubA, 'junk'],
+    rotationPending: { keyVersion: 3, revokedPub: pubB, needsFreshKey: false, startedAt: '2026-01-03T00:00:00Z' },
   };
   const fields = approval.approvalFieldsFromBackup(payload);
   check('backup keeps mode and keyVersion', fields.mode === 'approval' && fields.keyVersion === 3);
   check('backup keeps valid approved entries and drops invalid pubkeys',
     fields.approved.length === 1 && fields.approved[0].pub === pubA && fields.approved[0].name === 'Anna');
   check('backup keeps revoked and filters ignored', fields.revoked.length === 1 && fields.ignored.length === 1);
+  check('backup keeps a valid pending rotation', fields.rotationPending?.keyVersion === 3
+    && fields.rotationPending.revokedPub === pubB && fields.rotationPending.needsFreshKey === false);
   check('link-mode payload yields no approval fields',
     Object.keys(approval.approvalFieldsFromBackup({ mode: undefined })).length === 0);
 
@@ -305,6 +308,18 @@ async function testApprovalBackupAndMerge() {
     (() => { const m = approval.mergeApprovalState({ ...local, keyVersion: 5, key: 'v5' }, incoming); return m.keyVersion === 5 && !('key' in m); })());
   check('merge: link-mode cards are untouched',
     approval.mergeApprovalState({ id: 'x' }, { id: 'x' }) === null);
+
+  const sameVersionConflict = approval.mergeApprovalState(
+    { mode: 'approval', keyVersion: 4, key: 'local-key', approved: [{ pub: pubA }], revoked: [] },
+    { mode: 'approval', keyVersion: 4, key: 'remote-key', approved: [], revoked: [{ pub: pubA }] },
+  );
+  check('merge: same-version key conflict requires a fresh rotation',
+    sameVersionConflict.rotationPending?.keyVersion === 4 && sameVersionConflict.rotationPending.needsFreshKey);
+  check('merge: revoke absent from winning higher version requires rotation',
+    approval.mergeApprovalState(
+      { mode: 'approval', keyVersion: 2, key: 'v2', approved: [], revoked: [{ pub: pubA }] },
+      { mode: 'approval', keyVersion: 3, key: 'v3', approved: [{ pub: pubA }], revoked: [] },
+    ).rotationPending?.needsFreshKey === true);
 }
 
 async function testApprovalShareOutput() {

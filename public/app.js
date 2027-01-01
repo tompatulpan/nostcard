@@ -32,7 +32,7 @@
 
 import { generateKey, encryptVCard, decryptVCard, keyToFragment, fragmentToKey, generateRandom } from './crypto.js';
 import { buildVCard, parseVCard } from './vcard.js';
-import { generateKeypair, derivePublicKey, parseSecretKey, publishCard, fetchCard, deleteCardVerified, naddrEncode, naddrDecode, npubEncode, sameCardAddress, isValidRelayUrl, DEFAULT_RELAYS, CARD_KIND, fetchRequests, publishGrant, publishOwnerState } from './nostr.js';
+import { generateKeypair, derivePublicKey, parseSecretKey, publishCard, fetchCard, fetchOwnerState, deleteCardVerified, naddrEncode, naddrDecode, npubEncode, sameCardAddress, isValidRelayUrl, DEFAULT_RELAYS, CARD_KIND, fetchRequests, publishGrant, publishOwnerState } from './nostr.js';
 import * as approval from './approval.js';
 import { initI18n, t, setLang, getCurrentLang, applyTranslations, formatDate } from './i18n.js';
 import { generateSyncPassphrase, deriveSyncIdentity, isValidSyncPassphrase, pushSyncData, pullSyncData, deleteSyncData } from './sync.js';
@@ -456,11 +456,9 @@ async function openEditor(id) {
     }
   }
 
-  // Approval-mode cards: the rotate button is hidden until rotation
-  // republishes grants (build step 2), and pairing hides these cards until it
-  // can create grants (build step 4). The access panel replaces them.
+  // Pairing hides approval-mode cards until it can create grants instead of
+  // sending the card key (build step 4).
   const isApproval = cardForName?.mode === 'approval';
-  document.getElementById('rotate-key-row').classList.toggle('hidden', isApproval);
   document.getElementById('btn-access-requests').classList.toggle('hidden', !isApproval);
   document.getElementById('btn-recovery').classList.toggle('hidden', isApproval);
   document.getElementById('btn-verify-privacy').classList.toggle('hidden', isApproval);
@@ -964,8 +962,23 @@ async function createCard(label, prefillFields = null, identityNsec = null, mode
   const vcardText = buildVCard(fields);
   const blob      = await encryptVCard(vcardText, aesKey);
 
-  const results = await publishCard(relays, nsec, id, blob);
+  if (approvalMode) {
+    const selfCk = approval.conversationKeyFor(nsec, npub);
+    const stateContent = approval.encryptPayload(selfCk, {
+      v: approval.PAYLOAD_VERSION,
+      cardId: id,
+      key: keyFrag,
+      keyVersion: 1,
+      approved: [],
+      revoked: [],
+    });
+    const stateResults = await publishOwnerState(relays, nsec, id, stateContent);
+    if (!stateResults.some(result => result.ok)) {
+      throw new Error(t('access.status.ownerStateCreateFailed'));
+    }
+  }
 
+  const results = await publishCard(relays, nsec, id, blob);
   const nsecHex = bytesToHex(nsec);
   const cards   = getCards();
   // nsec stored as hex — never in bech32; never logged
@@ -1012,6 +1025,11 @@ async function saveCard() {
   if (!activeCardId) return;
   const card = getCard(activeCardId);
   if (!card) return;
+  if (card.mode === 'approval' && card.rotationPending) {
+    status.textContent = t('access.status.rotationPending');
+    status.className = 'status-msg error';
+    return;
+  }
 
   const fields = readFields();
   if (!fields.fn.trim()) {
@@ -1161,7 +1179,7 @@ document.getElementById('btn-delete-card').addEventListener('click', async () =>
 // ---------------------------------------------------------------------------
 
 document.getElementById('btn-rotate-key').addEventListener('click', async () => {
-  // NOTE: rotating breaks already-paired contacts and previously shared links
+  // In link mode, rotation breaks already-paired contacts and shared links
   // on recipient devices — their stored peerKey/link URL keeps the old key, so
   // opening the card fails with "Decryption failed" and the paired badge stays
   // on a contact that can no longer be opened. No channel exists to push the
@@ -1169,10 +1187,21 @@ document.getElementById('btn-rotate-key').addEventListener('click', async () => 
   if (!activeCardId) return;
   const card = getCard(activeCardId);
   if (!card) return;
-  // Approval cards must not be rotated here — rotation has to republish a
-  // grant for every approved person (build step 2). The button is hidden in
-  // the editor; this guard covers stale UIs and programmatic clicks.
-  if (card.mode === 'approval') return;
+  if (card.mode === 'approval') {
+    if (!card.rotationPending && !(await openConfirmModal({
+      title:        t('dialog.confirm.generic.title'),
+      body:         t('dialog.approval.rotate.confirm', { label: card.label }),
+      confirmLabel: t('share.btn.rotate'),
+    }))) return;
+    const btn = document.getElementById('btn-rotate-key');
+    btn.disabled = true;
+    try {
+      await runApprovalRotation(card.id);
+    } finally {
+      btn.disabled = false;
+    }
+    return;
+  }
 
   if (!(await openConfirmModal({
     title:        t('dialog.confirm.generic.title'),
@@ -1361,11 +1390,13 @@ document.getElementById('modal-share').addEventListener('click', e => {
 document.getElementById('btn-access-requests').addEventListener('click', () => openAccessModal());
 document.getElementById('btn-access-close').addEventListener('click', () => {
   accessModalGeneration++;
+  accessModalCardId = null;
   document.getElementById('modal-access').classList.add('hidden');
 });
 document.getElementById('modal-access').addEventListener('click', e => {
   if (e.target === e.currentTarget) {
     accessModalGeneration++;
+    accessModalCardId = null;
     e.currentTarget.classList.add('hidden');
   }
 });
@@ -1377,6 +1408,7 @@ function setAccessStatus(msg, isError = false) {
 }
 
 let accessModalGeneration = 0;
+let accessModalCardId = null;
 
 /** Persist a mutation on a card by id, independent of the currently open editor. */
 function mutateCard(cardId, mutate) {
@@ -1392,6 +1424,7 @@ async function openAccessModal() {
   const card = getCard(activeCardId);
   if (!card || card.mode !== 'approval') return;
   const generation = ++accessModalGeneration;
+  accessModalCardId = card.id;
   document.getElementById('access-label').textContent = card.label;
   document.getElementById('access-requests-list').innerHTML = '';
   document.getElementById('access-approved-list').innerHTML = '';
@@ -1410,8 +1443,19 @@ async function openAccessModal() {
 }
 
 function renderApprovedList(card) {
+  if (accessModalCardId !== card.id) return;
   const listEl = document.getElementById('access-approved-list');
   listEl.innerHTML = '';
+  const pendingPanel = document.getElementById('access-rotation-pending');
+  const pending = card.rotationPending;
+  pendingPanel.classList.toggle('hidden', !pending);
+  if (pending) {
+    const revokedEntry = (card.revoked || []).find(entry => entry.pub === pending.revokedPub);
+    document.getElementById('access-rotation-pending-message').textContent = pending.revokedPub
+      ? t('access.status.rotationPending', { name: revokedEntry?.name || t('access.rotation.unknownPerson') })
+      : t('access.status.rotationPendingGeneric');
+    document.getElementById('btn-access-rotation-retry').onclick = () => runApprovalRotation(card.id);
+  }
   const approved = card.approved || [];
   if (!approved.length) {
     listEl.innerHTML = `<p class="muted">${htmlEscape(t('access.approved.empty'))}</p>`;
@@ -1432,11 +1476,231 @@ function renderApprovedList(card) {
     resendBtn.className = 'btn btn-ghost btn-sm';
     resendBtn.textContent = t('access.btn.resend');
     resendBtn.addEventListener('click', () => resendApprovalGrant(card.id, entry.pub, resendBtn, statusEl));
+    const revokeBtn = document.createElement('button');
+    revokeBtn.className = 'btn btn-danger btn-sm';
+    revokeBtn.textContent = t('access.btn.revoke');
+    revokeBtn.disabled = !!pending;
+    revokeBtn.addEventListener('click', () => beginApprovalRevocation(card.id, entry.pub, revokeBtn));
     row.appendChild(nameEl);
     row.appendChild(dateEl);
     row.appendChild(resendBtn);
+    row.appendChild(revokeBtn);
     row.appendChild(statusEl);
     listEl.appendChild(row);
+  }
+}
+
+function setRotationStatus(cardId, message, isError = false) {
+  const status = document.getElementById('save-status');
+  status.textContent = message;
+  status.className = isError ? 'status-msg error' : 'status-msg';
+  if (accessModalCardId === cardId) setAccessStatus(message, isError);
+}
+
+async function nextRotationTimestamp(after) {
+  const deadline = Date.now() + 30_000;
+  let nowSec = Math.floor(Date.now() / 1000);
+  while (nowSec <= after) {
+    if (Date.now() >= deadline) throw new Error(t('access.status.timestampFailed'));
+    await new Promise(resolve => setTimeout(resolve, 100));
+    nowSec = Math.floor(Date.now() / 1000);
+  }
+  return nowSec;
+}
+
+async function beginApprovalRevocation(cardId, pubkey, button) {
+  const card = getCard(cardId);
+  if (!card || card.mode !== 'approval' || card.rotationPending) return;
+  const person = (card.approved || []).find(entry => entry.pub === pubkey);
+  if (!person) return;
+  if (!(await openConfirmModal({
+    title: t('dialog.confirm.generic.title'),
+    body: t('dialog.approval.revoke.confirm', { name: person.name || pubkey.slice(0, 12) }),
+    confirmLabel: t('access.btn.revoke'),
+    okClass: 'btn btn-danger',
+  }))) return;
+  await runApprovalRotation(cardId, pubkey, button);
+}
+
+async function runApprovalRotation(cardId, revokePub = null, triggerButton = null) {
+  let localRotationStarted = false;
+  const retryButton = document.getElementById('btn-access-rotation-retry');
+  if (triggerButton) triggerButton.disabled = true;
+  if (accessModalCardId === cardId) retryButton.disabled = true;
+
+  try {
+    const card = getCard(cardId);
+    if (!card || card.mode !== 'approval') throw new Error(t('access.status.rotationFailed', { error: 'card not found' }));
+    setRotationStatus(cardId, t('access.status.fetchingState'));
+
+    const latestState = await fetchOwnerState(card.relays, card.npub, card.id);
+    if (!latestState) throw new Error(t('access.status.ownerStateMissing'));
+
+    const nsecBytes = hexToBytes(card.nsec);
+    const selfCk = approval.conversationKeyFor(nsecBytes, card.npub);
+    const payload = approval.decryptPayload(selfCk, latestState.content);
+    if (!payload
+        || payload.v !== approval.PAYLOAD_VERSION
+        || (payload.cardId !== undefined && payload.cardId !== card.id)
+        || typeof payload.key !== 'string'
+        || !/^[A-Za-z0-9_-]{43}$/.test(payload.key)
+        || !Number.isSafeInteger(payload.keyVersion)
+        || payload.keyVersion < 1
+        || !Array.isArray(payload.approved)
+        || !Array.isArray(payload.revoked)) {
+      throw new Error(t('access.status.ownerStateInvalid'));
+    }
+
+    const remoteFields = approval.approvalFieldsFromBackup({ ...payload, mode: 'approval' });
+    if (remoteFields.approved.length !== payload.approved.length
+        || remoteFields.revoked.length !== payload.revoked.length) {
+      throw new Error(t('access.status.ownerStateInvalid'));
+    }
+    await fragmentToKey(payload.key);
+
+    if (!card.rotationPending && payload.keyVersion < card.keyVersion) {
+      throw new Error(t('access.status.stateBehind'));
+    }
+
+    const remoteState = {
+      mode: 'approval',
+      key: payload.key,
+      keyVersion: payload.keyVersion,
+      approved: remoteFields.approved,
+      revoked: remoteFields.revoked,
+      ignored: card.ignored || [],
+    };
+    const merged = approval.mergeApprovalState(card, remoteState);
+    if (!merged) throw new Error(t('access.status.ownerStateInvalid'));
+    const working = { ...card, ...merged };
+
+    let pending = working.rotationPending;
+    if (revokePub) {
+      const normalizedPub = revokePub.toLowerCase();
+      if (pending && !working.revoked.some(entry => entry.pub === normalizedPub)) {
+        throw new Error(t('access.status.finishPendingFirst'));
+      }
+      if (!pending) {
+        const approvedEntry = working.approved.find(entry => entry.pub === normalizedPub);
+        if (!approvedEntry) throw new Error(t('access.status.personNotApproved'));
+        working.approved = working.approved.filter(entry => entry.pub !== normalizedPub);
+        working.revoked = [
+          ...working.revoked,
+          { pub: normalizedPub, revokedAt: new Date().toISOString(), name: approvedEntry.name },
+        ];
+      }
+    }
+
+    const fields = (() => {
+      try { return JSON.parse(localStorage.getItem(STORAGE_KEYS.fields(cardId)) || 'null'); }
+      catch { return null; }
+    })();
+    if (!fields || typeof fields !== 'object') throw new Error(t('status.rotate.no.fields'));
+
+    const needsNewKey = !pending
+      || pending.needsFreshKey
+      || pending.keyVersion < payload.keyVersion
+      || (pending.keyVersion === payload.keyVersion && payload.key !== card.key);
+    if (needsNewKey) {
+      const newKey = await generateKey();
+      working.key = await keyToFragment(newKey);
+      working.keyVersion = Math.max(working.keyVersion, payload.keyVersion) + 1;
+      pending = {
+        keyVersion: working.keyVersion,
+        revokedPub: revokePub?.toLowerCase() || pending?.revokedPub || null,
+        needsFreshKey: false,
+        startedAt: new Date().toISOString(),
+      };
+    } else if (pending.keyVersion !== working.keyVersion || typeof working.key !== 'string') {
+      throw new Error(t('access.status.ownerStateInvalid'));
+    }
+    working.rotationPending = pending;
+
+    const stored = mutateCard(cardId, current => Object.assign(current, working));
+    if (!stored) throw new Error(t('access.status.rotationFailed', { error: 'card not found' }));
+    localRotationStarted = true;
+    localStorage.removeItem(STORAGE_KEYS.trust(cardId));
+    localStorage.removeItem(STORAGE_KEYS.trust(`${stored.npub}:${cardId}`));
+    renderApprovedList(stored);
+    pushSyncSnapshot().catch(err => reportError(err, 'app.sync-push-after-approval-rotation-start'));
+
+    await publishPendingApprovalRotation(stored, latestState.created_at, fields);
+
+    const completed = mutateCard(cardId, current => { delete current.rotationPending; });
+    if (!completed) throw new Error(t('access.status.rotationFailed', { error: 'card not found' }));
+    renderApprovedList(completed);
+    setRotationStatus(cardId, t('access.status.rotationComplete'));
+    pushSyncSnapshot().catch(err => reportError(err, 'app.sync-push-after-approval-rotation'));
+    return true;
+  } catch (err) {
+    reportError(err, 'app.approval-rotation');
+    const current = getCard(cardId);
+    if (current?.rotationPending) renderApprovedList(current);
+    const message = localRotationStarted || current?.rotationPending
+      ? t('access.status.rotationPendingError', { error: err.message })
+      : err.message;
+    setRotationStatus(cardId, message, true);
+    return false;
+  } finally {
+    if (triggerButton) triggerButton.disabled = false;
+    if (accessModalCardId === cardId) retryButton.disabled = false;
+  }
+}
+
+async function publishPendingApprovalRotation(card, previousCreatedAt, fields) {
+  const nsecBytes = hexToBytes(card.nsec);
+  const nextTimestamp = async () => {
+    previousCreatedAt = await nextRotationTimestamp(previousCreatedAt);
+    return previousCreatedAt;
+  };
+  const selfCk = approval.conversationKeyFor(nsecBytes, card.npub);
+  const stateContent = approval.encryptPayload(selfCk, {
+    v: approval.PAYLOAD_VERSION,
+    cardId: card.id,
+    key: card.key,
+    keyVersion: card.keyVersion,
+    approved: card.approved || [],
+    revoked: card.revoked || [],
+  });
+
+  setRotationStatus(card.id, t('access.status.publishingState'));
+  let results = await publishOwnerState(card.relays, nsecBytes, card.id, stateContent, await nextTimestamp());
+  if (!results.some(result => result.ok)) throw new Error(t('access.status.ownerStatePublishFailed'));
+
+  const approved = card.approved || [];
+  for (let i = 0; i < approved.length; i++) {
+    const entry = approved[i];
+    setRotationStatus(card.id, t('access.status.publishingGrants', { current: i + 1, total: approved.length }));
+    const ck = approval.conversationKeyFor(nsecBytes, entry.pub);
+    const tag = await approval.grantTag(ck, card.id);
+    const content = approval.encryptPayload(ck, {
+      v: approval.PAYLOAD_VERSION,
+      cardId: card.id,
+      key: card.key,
+      keyVersion: card.keyVersion,
+    });
+    results = await publishGrant(card.relays, nsecBytes, tag, content, await nextTimestamp());
+    if (!results.some(result => result.ok)) throw new Error(t('access.status.grantPending'));
+  }
+
+  fields.sourceUrl = canonicalUrl(card.id, card.npub, card.relays, true);
+  const vcardText = buildVCard(fields);
+  const aesKey = await fragmentToKey(card.key);
+  const blob = await encryptVCard(vcardText, aesKey);
+  setRotationStatus(card.id, t('access.status.publishingCard'));
+  results = await publishCard(card.relays, nsecBytes, card.id, blob, await nextTimestamp());
+  localStorage.setItem(STORAGE_KEYS.relayStatus(card.id), JSON.stringify(results));
+  if (!results.some(result => result.ok)) throw new Error(t('access.status.cardPending'));
+  localStorage.setItem(STORAGE_KEYS.fields(card.id), JSON.stringify({ ...fields, __relayTs: Date.now() }));
+
+  const revoked = card.revoked || [];
+  for (let i = 0; i < revoked.length; i++) {
+    const entry = revoked[i];
+    setRotationStatus(card.id, t('access.status.publishingRevocations', { current: i + 1, total: revoked.length }));
+    const ck = approval.conversationKeyFor(nsecBytes, entry.pub);
+    const tag = await approval.grantTag(ck, card.id);
+    results = await publishGrant(card.relays, nsecBytes, tag, '', await nextTimestamp());
+    if (!results.some(result => result.ok)) throw new Error(t('access.status.revocationPending'));
   }
 }
 
@@ -1454,6 +1718,7 @@ async function publishApprovalGrant(card, pubkey, conversationKey) {
   const selfCk = approval.conversationKeyFor(nsecBytes, card.npub);
   const stateContent = approval.encryptPayload(selfCk, {
     v: approval.PAYLOAD_VERSION,
+    cardId: card.id,
     key: card.key,
     keyVersion: card.keyVersion || 1,
     approved: card.approved || [],

@@ -245,6 +245,7 @@ export function validateGrantEvent(event, { kind, cardPubkey, grantTag: expected
   if (event.pubkey !== cardPubkey) return false;
   if (!Array.isArray(event.tags) || !event.tags.every(Array.isArray)) return false;
   if (!event.tags.some(t => t[0] === 'd' && t[1] === expectedTag)) return false;
+  if (!Number.isSafeInteger(event.created_at)) return false;
   if (typeof event.content !== 'string' || event.content.length > MAX_SMALL_EVENT_CONTENT) return false;
   return verifyEventSafe(event);
 }
@@ -262,6 +263,7 @@ export function validateOwnerStateEvent(event, { kind, cardPubkey, cardId }) {
   if (event.pubkey !== cardPubkey) return false;
   if (!Array.isArray(event.tags) || !event.tags.every(Array.isArray)) return false;
   if (!event.tags.some(t => t[0] === 'd' && t[1] === cardId)) return false;
+  if (!Number.isSafeInteger(event.created_at)) return false;
   if (typeof event.content !== 'string' || event.content.length > MAX_PAYLOAD_CHARS) return false;
   return verifyEventSafe(event);
 }
@@ -300,8 +302,8 @@ export function shareOutputForCard(card, origin, cardPath, naddr) {
 }
 
 // ---------------------------------------------------------------------------
-// Backup / sync fields — extraction and merge of the approval state carried
-// on each card object (mode, keyVersion, approved, revoked, ignored).
+// Backup / sync fields — extraction and merge of approval state carried
+// on each card object.
 // ---------------------------------------------------------------------------
 
 /**
@@ -310,16 +312,29 @@ export function shareOutputForCard(card, origin, cardPath, naddr) {
  * unconditionally. Invalid entries (bad pubkeys, oversized names) are
  * dropped — a backup file is untrusted input.
  * @param {object} payload card object from a backup or sync snapshot
- * @returns {{ mode?: string, keyVersion?: number, approved?: Array, revoked?: Array, ignored?: string[] }}
+ * @returns {{ mode?: string, keyVersion?: number, approved?: Array, revoked?: Array, ignored?: string[], rotationPending?: object }}
  */
 export function approvalFieldsFromBackup(payload) {
   if (!payload || payload.mode !== 'approval') return {};
+  const rotationPending = sanitizeRotationPending(payload.rotationPending);
   return {
     mode: 'approval',
     keyVersion: Number.isInteger(payload.keyVersion) && payload.keyVersion > 0 ? payload.keyVersion : 1,
     approved: sanitizeAccessList(payload.approved, 'approvedAt'),
     revoked: sanitizeAccessList(payload.revoked, 'revokedAt'),
     ignored: Array.isArray(payload.ignored) ? payload.ignored.filter(isHexPubkey) : [],
+    ...(rotationPending ? { rotationPending } : {}),
+  };
+}
+
+function sanitizeRotationPending(pending) {
+  if (!pending || typeof pending !== 'object'
+      || !Number.isInteger(pending.keyVersion) || pending.keyVersion < 1) return null;
+  return {
+    keyVersion: pending.keyVersion,
+    revokedPub: isHexPubkey(pending.revokedPub) ? pending.revokedPub.toLowerCase() : null,
+    needsFreshKey: pending.needsFreshKey === true,
+    startedAt: typeof pending.startedAt === 'string' ? pending.startedAt : new Date(0).toISOString(),
   };
 }
 
@@ -343,11 +358,11 @@ function sanitizeAccessList(list, tsField) {
  * backup/sync). Rules (docs/approval-sharing.md, "Easy to miss"):
  *   - approved and revoked merge as unions, with revoked winning;
  *   - a revoked pubkey is never approved again;
- *   - the higher keyVersion wins, and takes the incoming key with it.
+ *   - the higher keyVersion wins, and takes that snapshot's key with it;
+ *   - a revoke that was not reflected in the winning key version requires
+ *     another rotation after the merge.
  * Returns null when neither side is an approval card, so callers can
  * distinguish "nothing to merge" from an empty merge result.
- * Note: two devices can still undo a revocation by creating the same
- * keyVersion — full rotation-after-merge handling is build step 2.
  * @param {object} local
  * @param {object} incoming
  * @returns {object|null} fields to assign onto the local card
@@ -384,6 +399,18 @@ export function mergeApprovalState(local, incoming) {
 
   const localV = Number.isInteger(local.keyVersion) && local.keyVersion > 0 ? local.keyVersion : 1;
   const incomingV = Number.isInteger(incoming.keyVersion) && incoming.keyVersion > 0 ? incoming.keyVersion : 1;
+  const winning = incomingV > localV ? incoming : local;
+  const winningRevoked = new Set(sanitizeAccessList(winning.revoked, 'revokedAt').map(r => r.pub));
+  const newlyMergedRevocation = [...revokedMap.keys()].some(pub => !winningRevoked.has(pub));
+  const sameVersionKeyConflict = localV === incomingV
+    && typeof local.key === 'string'
+    && typeof incoming.key === 'string'
+    && local.key !== incoming.key;
+  const pendingCandidates = [
+    sanitizeRotationPending(local.rotationPending),
+    sanitizeRotationPending(incoming.rotationPending),
+  ].filter(Boolean);
+  const pendingRevokedPubs = [...new Set(pendingCandidates.map(p => p.revokedPub).filter(Boolean))];
 
   const merged = {
     mode: 'approval',
@@ -394,6 +421,22 @@ export function mergeApprovalState(local, incoming) {
   };
   if (incomingV > localV && typeof incoming.key === 'string') {
     merged.key = incoming.key; // the higher keyVersion wins the key
+  }
+
+  if (newlyMergedRevocation || sameVersionKeyConflict) {
+    merged.rotationPending = {
+      keyVersion: merged.keyVersion,
+      revokedPub: pendingRevokedPubs.length === 1 ? pendingRevokedPubs[0] : null,
+      needsFreshKey: true,
+      startedAt: new Date().toISOString(),
+    };
+  } else if (pendingCandidates.length) {
+    merged.rotationPending = {
+      keyVersion: merged.keyVersion,
+      revokedPub: pendingRevokedPubs.length <= 1 ? (pendingRevokedPubs[0] || null) : null,
+      needsFreshKey: pendingCandidates.some(p => p.needsFreshKey || p.keyVersion < merged.keyVersion),
+      startedAt: pendingCandidates[0].startedAt,
+    };
   }
   return merged;
 }

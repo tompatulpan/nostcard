@@ -170,12 +170,13 @@ export function parseSecretKey(input) {
  * @param {Uint8Array} nsec           Owner's private key (raw 32 bytes)
  * @param {string}     cardId         8-char card identifier (d-tag)
  * @param {string}     encryptedBlob  base64(IV[12] + AES-256-GCM ciphertext)
+ * @param {number}     [createdAt]    Unix seconds, for ordered multi-event rotations
  * @returns {Promise<Array<{relay: string, ok: boolean}>>}
  */
-export async function publishCard(relays, nsec, cardId, encryptedBlob) {
+export async function publishCard(relays, nsec, cardId, encryptedBlob, createdAt = Math.floor(Date.now() / 1000)) {
   const event = finalizeEvent({
     kind:       CARD_KIND,
-    created_at: Math.floor(Date.now() / 1000),
+    created_at: createdAt,
     tags:       [['d', cardId]],
     content:    encryptedBlob,
   }, nsec);
@@ -676,12 +677,13 @@ export async function fetchRequests(relays, cardPubkey, cardId, { limit = 50, fa
  * @param {Uint8Array} cardNsec   Card owner's private key (raw 32 bytes)
  * @param {string}     grantTagValue d-tag from approval.grantTag()
  * @param {string}     encryptedContent NIP-44 payload, card → requester
+ * @param {number}     [createdAt] Unix seconds, for ordered multi-event rotations
  * @returns {Promise<Array<{relay: string, ok: boolean}>>}
  */
-export async function publishGrant(relays, cardNsec, grantTagValue, encryptedContent) {
+export async function publishGrant(relays, cardNsec, grantTagValue, encryptedContent, createdAt = Math.floor(Date.now() / 1000)) {
   const event = finalizeEvent({
     kind:       GRANT_KIND,
-    created_at: Math.floor(Date.now() / 1000),
+    created_at: createdAt,
     tags:       [['d', grantTagValue]],
     content:    encryptedContent,
   }, cardNsec);
@@ -737,12 +739,13 @@ export async function fetchGrant(relays, cardPubkey, grantTagValue, { fallbackRe
  * @param {Uint8Array} cardNsec
  * @param {string}     cardId
  * @param {string}     encryptedContent NIP-44 payload, card → itself
+ * @param {number}     [createdAt] Unix seconds, for ordered multi-event rotations
  * @returns {Promise<Array<{relay: string, ok: boolean}>>}
  */
-export async function publishOwnerState(relays, cardNsec, cardId, encryptedContent) {
+export async function publishOwnerState(relays, cardNsec, cardId, encryptedContent, createdAt = Math.floor(Date.now() / 1000)) {
   const event = finalizeEvent({
     kind:       OWNER_STATE_KIND,
-    created_at: Math.floor(Date.now() / 1000),
+    created_at: createdAt,
     tags:       [['d', cardId]],
     content:    encryptedContent,
   }, cardNsec);
@@ -751,39 +754,63 @@ export async function publishOwnerState(relays, cardNsec, cardId, encryptedConte
 }
 
 /**
- * Fetch the latest owner state for a card.
+ * Fetch the latest owner state for a card. Every configured relay must finish
+ * its read with EOSE; an unreachable relay is an error, not proof that the
+ * state is absent or current.
  * @param {string[]} relays
  * @param {string}   cardPubkey Card owner's public key (hex)
  * @param {string}   cardId
- * @param {{ fallbackRelays?: string[] }} [opts]
  * @returns {Promise<{content: string, created_at: number}|null>}
  */
-export async function fetchOwnerState(relays, cardPubkey, cardId, { fallbackRelays = DEFAULT_RELAYS } = {}) {
-  const attempt = async (list, timeoutMs) => {
-    const event = await Promise.race([
-      sharedPool.get(list, {
-        kinds:   [OWNER_STATE_KIND],
-        authors: [cardPubkey],
-        '#d':    [cardId],
-      }),
-      new Promise(resolve => setTimeout(() => resolve(null), timeoutMs)),
-    ]);
-    if (!event) return null;
-    if (!validateOwnerStateEvent(event, { kind: OWNER_STATE_KIND, cardPubkey, cardId })) {
-      console.warn('Owner state event verification failed - possible tampering');
-      return null;
+export async function fetchOwnerState(relays, cardPubkey, cardId) {
+  const targets = [...new Set(relays)];
+  if (!targets.length) throw new Error('No relays configured for owner-state fetch');
+
+  const readRelay = async relay => {
+    let timer, sub;
+    try {
+      const connection = await sharedPool.ensureRelay(relay, { connectionTimeout: FETCH_TIMEOUT_MS });
+      return await new Promise((resolve, reject) => {
+        const events = [];
+        let invalidEvent = false;
+        timer = setTimeout(() => reject(new Error(`Owner-state read timed out: ${relay}`)), FETCH_TIMEOUT_MS);
+        sub = connection.subscribe([{
+          kinds:   [OWNER_STATE_KIND],
+          authors: [cardPubkey],
+          '#d':    [cardId],
+        }], {
+          onevent: event => {
+            if (validateOwnerStateEvent(event, { kind: OWNER_STATE_KIND, cardPubkey, cardId })) {
+              events.push(event);
+            } else {
+              invalidEvent = true;
+            }
+          },
+          oneose:  () => resolve({ events, invalidEvent }),
+          onclose: () => reject(new Error(`Owner-state relay closed before EOSE: ${relay}`)),
+          eoseTimeout: FETCH_TIMEOUT_MS + 1000,
+        });
+      });
+    } finally {
+      clearTimeout(timer);
+      sub?.close();
     }
-    return { content: event.content, created_at: event.created_at };
   };
 
-  const first = await attempt(relays, FETCH_TIMEOUT_MS);
-  if (first) return first;
-
-  const retryRelays = [...relays];
-  for (const relay of (fallbackRelays || [])) {
-    if (!retryRelays.includes(relay) && isValidRelayUrl(relay)) retryRelays.push(relay);
+  const results = await Promise.allSettled(targets.map(readRelay));
+  const failures = results.filter(result => result.status === 'rejected');
+  if (failures.length) {
+    throw new Error(`Could not verify owner state on every relay (${failures.length}/${targets.length} unavailable)`);
   }
-  return attempt(retryRelays, FETCH_RETRY_TIMEOUT_MS);
+
+  const states = results.flatMap(result => result.value.events);
+  if (results.some(result => result.value.invalidEvent)) {
+    throw new Error('Owner-state event verification failed');
+  }
+  if (!states.length) return null;
+
+  states.sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id));
+  return { content: states[0].content, created_at: states[0].created_at };
 }
 
 // ---------------------------------------------------------------------------

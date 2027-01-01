@@ -1,9 +1,9 @@
 # Approval sharing (proposal)
 
-**Status:** build step 1 implemented but not enabled for new cards until step 2
-is complete (revoke and rotate). Request, codes, approve, read, backup/restore
-and sync carry the fields; rotate and pairing are hidden for approval cards.
-Steps 2–4 below are still proposals. See the build order table for what remains.
+**Status:** build steps 1–2 implemented. New approval cards are enabled;
+revoke/rotate is retryable and publishes per-recipient grants, the new card,
+and empty grants for revoked recipients. Recovery, multi-owner recovery, and
+pairing remain proposals. See the build order table for what remains.
 
 ## Goal
 
@@ -93,7 +93,8 @@ Owner, new fields on each card in `e2e:cards`:
   keyVersion: 1,             // +1 on every rotation
   approved: [{ pub, name, approvedAt }],
   revoked:  [{ pub, revokedAt }],
-  ignored:  [pub]            // requests not to show again
+  ignored:  [pub],           // requests not to show again
+  rotationPending: { keyVersion, revokedPub, needsFreshKey, startedAt } // omitted when complete
 }
 ```
 
@@ -135,14 +136,22 @@ No change. `saveCard` publishes one card event.
 
 ### Revoke and rotate
 
-Fetch the latest owner state first. If it cannot be fetched, do not continue.
+Fetch and verify the latest owner state from every configured relay first. If
+any relay cannot complete its read with EOSE, stop without changing the local
+key.
 
 1. Move the person to `revoked`, create a new key, increase `keyVersion`. Save locally, then publish the owner state.
 2. Publish a new grant for every approved person.
 3. Publish the card with the new key.
 4. Replace the revoked person's grant with empty content. **Do not send a NIP-09 deletion** for it: deleting by address also removes the empty replacement, and the revoked browser would show "waiting" instead of "removed".
 
-Steps 2–4 must be safe to run again, so an interrupted rotation can be retried. Each replacement event needs a later `created_at` than the one before (timestamps have one-second resolution). Until a relay has accepted all of steps 2–4, show the revocation as **pending**, never as done.
+Save the new key, version and `rotationPending` record locally before
+publishing. Steps 2–4 must be safe to run again, so an interrupted rotation
+can be retried using the same key and version. Each replacement event needs a
+later `created_at` than the one before (timestamps have one-second
+resolution). Until every grant, the card update and all revocation markers
+have each been accepted by at least one relay, show the rotation as
+**pending**, never as done. Block card edits while a rotation is pending.
 
 Revoking stops access to **future** versions. It cannot remove what the person already saw, copied or saved, and relays may keep old events. An approved person can also pass the key on, and it works until the next rotation.
 
@@ -171,7 +180,7 @@ Switching back is not supported. Create a new card instead.
 
 These are places where the current code assumes every card has a secret link.
 
-- **Restore drops unknown fields.** `importBackup` builds each card from a fixed list of properties. A restored approval card would come back as a link card, and the share dialog would hand out the key. Carry `mode`, `keyVersion`, `approved`, `revoked` and `ignored`.
+- **Restore drops unknown fields.** `importBackup` builds each card from a fixed list of properties. A restored approval card would come back as a link card, and the share dialog would hand out the key. Carry `mode`, `keyVersion`, `approved`, `revoked`, `ignored` and `rotationPending`.
 - **Old versions of the app.** Use backup `version: 4` when a snapshot holds an approval card, so older deployments reject it instead of dropping the fields.
 - **Sync is last-writer-wins.** Merge `approved` and `revoked` as unions, with `revoked` winning. The higher `keyVersion` wins the key. A revoked public key is never approved again; the person sends a new request.
 - **Two devices can undo a revocation.** Both can create the same `keyVersion`, or the winning key may come from a device that had not seen a revocation and granted it to that person. In either case, rotate again after the merge.
@@ -181,7 +190,7 @@ These are places where the current code assumes every card has a secret link.
 - **Pairing sends the card key** (`beginPairStart`, `confirmPairJoin`). Hide approval cards from the pairing card picker until pairing can create a grant instead.
 - **The in-app contact viewer expects a key.** `card.js` auto-saves links, and `app.js` asks for a key when one is missing. Do not auto-save invite links until the viewer handles them.
 - **Recovery needs a link with `#key`.** For approval cards it has to accept the invite link and read the key from the owner state.
-- **The rotate button** must republish grants. Hide it for approval cards until that works.
+- **Interrupted rotations** persist as `rotationPending` in backups and sync. A retry reuses the pending key/version unless merge conflict requires a fresh key.
 - **Card identity.** Require a new key pair for approval cards, not an imported personal `nsec`.
 
 ## Prerequisite: detect failed publishes (done)
@@ -195,8 +204,8 @@ Revocation must not claim success when nothing was published. Link-mode key rota
 | Step | Contents | Done when | Status |
 |---|---|---|---|
 | 0 | Publish result fix (**done**) | An unreachable relay is shown as failed | done |
-| 1 | New approval cards: request, codes, approve, read. Backup and restore keep the fields. No rotate or pairing for these cards | A second browser reads the card only after approval, also after the owner restores a backup | **implemented, not enabled for new cards until step 2** — `public/approval.js`, kinds 36352–36354 in `public/nostr.js`, invite flow in `public/card.js`, access panel in `public/app.js`, covered by `tests/security-tests.js` and `tools/smoke-approval.mjs`. Browser-UI pass still pending (no real-browser test run yet) |
-| 2 | Revoke and rotate, merge rules | A revoked browser cannot read the next update; others can | proposal |
+| 1 | New approval cards: request, codes, approve, read. Backup and restore keep the fields. Pairing remains unavailable | A second browser reads the card only after approval, also after the owner restores a backup | implemented — `public/approval.js`, kinds 36352–36354 in `public/nostr.js`, invite flow in `public/card.js`, access panel in `public/app.js`, covered by `tests/security-tests.js` and `tools/smoke-approval.mjs`. Browser-UI pass still pending |
+| 2 | Revoke and rotate, merge rules | A revoked browser cannot read the next update; others can | implemented — ordered, retryable publication; sync merge marks stale/conflicting revocations for another rotation; covered by `tests/security-tests.js` and `tools/smoke-approval.mjs` |
 | 3 | Owner state event, recovery, two owner devices | Recovery with invite link and passphrase restores the approved list | proposal (owner state is already published on approve; recovery/two-device use is not) |
 | 4 | Switch existing cards, in-app contacts, in-person pairing as approval | Pairing creates a grant without sending the card key | proposal |
 
