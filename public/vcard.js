@@ -191,7 +191,8 @@ export function parseVCard(text) {
         const region   = unescape(parts[5] || '');
         const postcode = unescape(parts[6] || '');
         const country  = unescape(parts[7] || '');
-        const adrType = (prop.match(/TYPE=([^;:,]+)/i) || [])[1] || 'home';
+        // No TYPE means 'other' (buildVCard omits it), so the roundtrip is preserved.
+        const adrType = (prop.match(/TYPE=([^;:,]+)/i) || [])[1] || 'other';
         
         // Only add if at least one component is non-empty
         if (street.trim() || city.trim() || region.trim() || postcode.trim() || country.trim()) {

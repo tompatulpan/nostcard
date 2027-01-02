@@ -403,13 +403,32 @@ function showModeButtons(card) {
   document.getElementById('btn-switch-mode').classList.toggle('hidden', isApproval);
 }
 
+/** Form state as last rendered from the cache — a mismatch means the user has
+ *  since typed, changed a type, or added or removed a row. */
+let editorBaseline = '';
+
+/** Relay refresh of the current editor open; resolves true when a newer version
+ *  exists that the form does not show. saveCard waits for it. */
+let editorRefresh = Promise.resolve(false);
+
+/** Increments on every openEditor call — a slow fetch from an earlier open
+ *  must not touch the cache or the form. */
+let editorOpenSeq = 0;
+
+function editorSnapshot() {
+  const inputs = document.querySelectorAll('#fn, #firstName, #lastName, #screen-editor .dynamic-list :is(input, textarea, select)');
+  return JSON.stringify(Array.from(inputs, el => el.value));
+}
+
 async function openEditor(id) {
   activeCardId = id;
+  const openSeq = ++editorOpenSeq;
   showEditor();
   renderRelayManager();
 
   // Show cached fields immediately
   restoreFields(id);
+  editorBaseline = editorSnapshot();
 
   // Populate card name field and the signing identity shown in the editor
   const cardForName = getCard(id);
@@ -428,29 +447,51 @@ async function openEditor(id) {
   showModeButtons(cardForName);
   if (cardForName?.rotationPending) setRotationStatus(id, t('access.status.rotationPendingGeneric'), true);
 
-  // Fetch latest from relay ONLY if we have no cached fields yet.
-  // This prevents overwriting local edits (e.g., addresses) with potentially stale relay data.
+  editorRefresh = refreshEditor(id, openSeq);
+  await editorRefresh;
+}
+
+/**
+ * Fetch the latest card event from the relays. With no cached fields this is
+ * the initial load; with a cache, a strictly newer relay event silently
+ * replaces it — another owner device may have published since this device last
+ * looked. A fetch or decrypt failure leaves the cache untouched.
+ *
+ * Unsaved edits are never overwritten: the cache is then left as is (so the
+ * next open loads the newer version) and the result tells saveCard to ask.
+ *
+ * @returns {Promise<boolean>} true if a newer, different version was not shown
+ */
+async function refreshEditor(id, openSeq) {
   const card = getCard(id);
-  if (card) {
-    try {
-      const cachedRaw = localStorage.getItem(STORAGE_KEYS.fields(id));
-      // Only fetch from relay if there are no cached fields
-      if (!cachedRaw) {
-        const nsecBytes = hexToBytes(card.nsec);
-        const aesKey    = await importCardKey(card.key);
-        const event     = await fetchCard(card.relays, card.npub, id);
-        if (event) {
-          const vcardText = await decryptVCard(event.content, aesKey);
-          const fields    = parseVCard(vcardText);
-          fields.__relayTs = event.created_at ? event.created_at * 1000 : Date.now();
-          localStorage.setItem(STORAGE_KEYS.fields(id), JSON.stringify(fields));
-          restoreFields(id);
-        }
-      }
-    } catch (err) {
-      reportError(err, 'app.editor-refresh');
+  if (!card) return false;
+  try {
+    const aesKey = await importCardKey(card.key);
+    const event  = await fetchCard(card.relays, card.npub, id);
+    if (!event || !getCard(id)) return false;
+
+    // Read the cache only now — a save or rotation may have run during the fetch.
+    const relayTs = event.created_at * 1000;
+    const cached  = readJson(STORAGE_KEYS.fields(id), null) || {};
+    if (relayTs <= (cached.__relayTs || 0)) return false;
+
+    const fields  = parseVCard(await decryptVCard(event.content, aesKey));
+    // Republishing (e.g. key rotation) bumps the timestamp without editing.
+    const changed = buildVCard({ ...fields, sourceUrl: '' }) !== buildVCard({ ...cached, sourceUrl: '' });
+    const current = openSeq === editorOpenSeq;
+    if (changed && (!current || editorSnapshot() !== editorBaseline)) return true;
+    if (!current) return false;
+
+    fields.__relayTs = relayTs;
+    localStorage.setItem(STORAGE_KEYS.fields(id), JSON.stringify(fields));
+    if (changed) {
+      restoreFields(id);
+      editorBaseline = editorSnapshot();
     }
+  } catch (err) {
+    reportError(err, 'app.editor-refresh');
   }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -458,11 +499,9 @@ async function openEditor(id) {
 // ---------------------------------------------------------------------------
 
 function restoreFields(id) {
-  const raw = localStorage.getItem(STORAGE_KEYS.fields(id));
-  if (!raw) return;
-  let fields;
-  try { fields = JSON.parse(raw); } catch { return; }
-  
+  // No cache yet → render an empty form, never the previous card's values.
+  const fields = readJson(STORAGE_KEYS.fields(id), null) || {};
+
   // Strip internal metadata fields
   const { __relayTs, ...fieldData } = fields;
 
@@ -943,7 +982,8 @@ async function createCard(label, prefillFields = null, identityNsec = null, mode
     }
   }
 
-  const results = await publishCard(relays, nsec, id, blob);
+  const createdAt = Math.floor(Date.now() / 1000);
+  const results = await publishCard(relays, nsec, id, blob, createdAt);
   const nsecHex = bytesToHex(nsec);
   const cards   = getCards();
   // nsec stored as hex — never in bech32; never logged
@@ -963,7 +1003,7 @@ async function createCard(label, prefillFields = null, identityNsec = null, mode
   localStorage.setItem(STORAGE_KEYS.relayStatus(id), JSON.stringify(results));
   if (prefillFields) {
     // Store fields with timestamp
-    const fieldsWithTs = { ...fields, __relayTs: Date.now() };
+    const fieldsWithTs = { ...fields, __relayTs: createdAt * 1000 };
     localStorage.setItem(STORAGE_KEYS.fields(id), JSON.stringify(fieldsWithTs));
   }
 
@@ -987,8 +1027,9 @@ async function saveCard() {
   const btn    = document.getElementById('btn-save');
   const status = document.getElementById('save-status');
 
-  if (!activeCardId) return;
-  const card = getCard(activeCardId);
+  const cardId = activeCardId;
+  if (!cardId) return;
+  let card = getCard(cardId);
   if (!card) return;
   if (card.mode === 'approval' && card.rotationPending) {
     status.textContent = t('access.status.rotationPendingGeneric');
@@ -996,6 +1037,7 @@ async function saveCard() {
     return;
   }
 
+  // Read the form before any await — the user may navigate away meanwhile.
   const fields = readFields();
   if (!fields.fn.trim()) {
     status.textContent = t('status.fn.required');
@@ -1011,26 +1053,47 @@ async function saveCard() {
   status.className   = 'status-msg';
 
   try {
+    // Never publish before knowing whether another device saved in the meantime
+    const refresh = editorRefresh;
+    if (await refresh) {
+      if (!(await openConfirmModal({
+        title:        t('dialog.confirm.generic.title'),
+        body:         t('dialog.save.conflict', { label: card.label }),
+        confirmLabel: t('dialog.save.conflict.confirm'),
+      }))) {
+        status.textContent = '';
+        return;
+      }
+    }
+    card = getCard(cardId); // may have been rotated or deleted while waiting
+    if (!card || (card.mode === 'approval' && card.rotationPending)) {
+      status.textContent = '';
+      return;
+    }
+
     const aesKey    = await importCardKey(card.key);
     const nsecBytes = hexToBytes(card.nsec);
 
     // Persist updated card name if changed
     if (newCardName !== card.label) {
       const cards = getCards();
-      const idx   = cards.findIndex(c => c.id === activeCardId);
+      const idx   = cards.findIndex(c => c.id === cardId);
       if (idx >= 0) { cards[idx].label = newCardName; saveCards(cards); card.label = newCardName; }
     }
 
-    fields.sourceUrl  = canonicalUrl(activeCardId, card.npub, card.relays, card.mode === 'approval');
+    fields.sourceUrl  = canonicalUrl(cardId, card.npub, card.relays, card.mode === 'approval');
     const vcardText   = buildVCard(fields);
     const blob        = await encryptVCard(vcardText, aesKey);
 
-    const results = await publishCard(card.relays, nsecBytes, activeCardId, blob);
+    const createdAt = Math.floor(Date.now() / 1000);
+    const results   = await publishCard(card.relays, nsecBytes, cardId, blob, createdAt);
 
-    // Store fields with current timestamp so we can compare with relay events
-    const fieldsWithTs = { ...fields, __relayTs: Date.now() };
-    localStorage.setItem(STORAGE_KEYS.fields(activeCardId), JSON.stringify(fieldsWithTs));
-    localStorage.setItem(STORAGE_KEYS.relayStatus(activeCardId), JSON.stringify(results));
+    // Cache with the event's own timestamp so the editor refresh compares like with like
+    const fieldsWithTs = { ...fields, __relayTs: createdAt * 1000 };
+    localStorage.setItem(STORAGE_KEYS.fields(cardId), JSON.stringify(fieldsWithTs));
+    localStorage.setItem(STORAGE_KEYS.relayStatus(cardId), JSON.stringify(results));
+    // The conflict, if any, is now resolved — don't ask again on the next save
+    if (editorRefresh === refresh) editorRefresh = Promise.resolve(false);
 
     const allOk = results.every(r => r.ok);
     const okCount = results.filter(r => r.ok).length;
@@ -1734,10 +1797,11 @@ async function publishPendingApprovalRotation(card, previousCreatedAt, fields) {
   const aesKey = await importCardKey(card.key);
   const blob = await encryptVCard(vcardText, aesKey);
   setRotationStatus(card.id, t('access.status.publishingCard'));
-  results = await publishCard(card.relays, nsecBytes, card.id, blob, await nextTimestamp());
+  const cardCreatedAt = await nextTimestamp();
+  results = await publishCard(card.relays, nsecBytes, card.id, blob, cardCreatedAt);
   localStorage.setItem(STORAGE_KEYS.relayStatus(card.id), JSON.stringify(results));
   if (!results.some(result => result.ok)) throw new Error(t('access.status.cardPending'));
-  localStorage.setItem(STORAGE_KEYS.fields(card.id), JSON.stringify({ ...fields, __relayTs: Date.now() }));
+  localStorage.setItem(STORAGE_KEYS.fields(card.id), JSON.stringify({ ...fields, __relayTs: cardCreatedAt * 1000 }));
 
   const revoked = card.revoked || [];
   for (let i = 0; i < revoked.length; i++) {

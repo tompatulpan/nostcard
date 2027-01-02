@@ -602,7 +602,8 @@ async function testVCardExport() {
 
   const tricky = {
     fn: 'A', lastName: 'X;Y', firstName: 'back\\new', org: ['R;D, Inc'], note: ['line 1\nline 2 \\n'],
-    adr: [{ street: 'Main; 3', city: 'Lund\\', region: '', postcode: '1', country: 'SE', type: 'home' }],
+    adr: [{ street: 'Main; 3', city: 'Lund\\', region: '', postcode: '1', country: 'SE', type: 'home' },
+      { street: 'Side 1', city: '', region: '', postcode: '', country: '', type: 'other' }],
   };
   const back = parseVCard(toDisplayedVCard(buildVCard(tricky)));
   check('semicolons, backslashes and newlines survive the rebuild',
@@ -652,6 +653,44 @@ async function testBackupFieldOwnership() {
     { navigate: false });
   check('backup import stores saved links on this origin only',
     links.length === 1 && links[0].url === `https://nostcard.test/card?naddr=${naddr}#KEY`);
+}
+
+async function testEditorRefresh() {
+  const { readFile } = await import('node:fs/promises');
+  const { createContext, runInContext } = await import('node:vm');
+  const { buildVCard, parseVCard } = await import('../public/vcard.js');
+  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+
+  let cache, form, rendered, duringFetch;
+  const context = createContext({
+    editorOpenSeq: 1, editorBaseline: 'clean', editorSnapshot: () => form,
+    getCard: () => ({ key: 'k', npub: 'n', relays: [] }), importCardKey: async k => k,
+    fetchCard: async () => { duringFetch(); return { content: buildVCard({ fn: 'Remote' }), created_at: 2 }; },
+    decryptVCard: async v => v, parseVCard, buildVCard, reportError() {},
+    STORAGE_KEYS: { fields: id => id }, readJson: () => cache,
+    localStorage: { setItem: (_k, v) => { cache = JSON.parse(v); } },
+    restoreFields: () => { rendered++; },
+  });
+  runInContext(functionSource(source, 'refreshEditor'), context);
+
+  const refresh = async ({ fn = 'Local', edited = false, openSeq = 1, during = () => {} } = {}) => {
+    cache = { fn, __relayTs: 1000 };
+    form = edited ? 'edited' : 'clean';
+    rendered = 0;
+    duringFetch = during;
+    return context.refreshEditor('a', openSeq);
+  };
+
+  await refresh();
+  check('editor refresh loads a newer version', cache.fn === 'Remote' && rendered === 1);
+  await refresh({ during: () => { cache = { fn: 'Saved', __relayTs: 3000 }; } });
+  check('editor refresh keeps a save made during the fetch', cache.fn === 'Saved' && rendered === 0);
+  check('editor refresh reports a conflict instead of overwriting edits',
+    await refresh({ edited: true }) === true && cache.fn === 'Local' && rendered === 0);
+  check('a republish of unchanged content is not a conflict',
+    await refresh({ fn: 'Remote', edited: true }) === false && rendered === 0);
+  await refresh({ openSeq: 0 });
+  check('a refresh from an earlier editor open is discarded', cache.fn === 'Local' && rendered === 0);
 }
 
 async function testViewerClearing() {
@@ -776,6 +815,7 @@ await testApprovalShareOutput();
 await testApprovalUiFlows();
 await testVCardExport();
 await testBackupFieldOwnership();
+await testEditorRefresh();
 await testViewerClearing();
 await testManifestKeepsKeysLocal();
 
