@@ -403,17 +403,18 @@ function showModeButtons(card) {
   document.getElementById('btn-switch-mode').classList.toggle('hidden', isApproval);
 }
 
-/** Form state as last rendered from the cache — a mismatch means the user has
+/** Form state as last rendered or published — a mismatch means the user has
  *  since typed, changed a type, or added or removed a row. */
 let editorBaseline = '';
 
-/** Relay refresh of the current editor open; resolves true when a newer version
- *  exists that the form does not show. saveCard waits for it. */
-let editorRefresh = Promise.resolve(false);
+/** Card content the form was rendered from or last published. saveCard asks
+ *  before replacing a cached version that differs from it. */
+let editorShown = '';
 
-/** Increments on every openEditor call — a slow fetch from an earlier open
- *  must not touch the cache or the form. */
-let editorOpenSeq = 0;
+/** Comparable card content, ignoring the timestamp and source URL. */
+function cardContent(fields) {
+  return buildVCard({ ...fields, sourceUrl: '' });
+}
 
 function editorSnapshot() {
   const inputs = document.querySelectorAll('#fn, #firstName, #lastName, #screen-editor .dynamic-list :is(input, textarea, select)');
@@ -422,7 +423,6 @@ function editorSnapshot() {
 
 async function openEditor(id) {
   activeCardId = id;
-  const openSeq = ++editorOpenSeq;
   showEditor();
   renderRelayManager();
 
@@ -447,51 +447,64 @@ async function openEditor(id) {
   showModeButtons(cardForName);
   if (cardForName?.rotationPending) setRotationStatus(id, t('access.status.rotationPendingGeneric'), true);
 
-  editorRefresh = refreshEditor(id, openSeq);
-  await editorRefresh;
+  const card = getCard(id);
+  if (card) {
+    try {
+      await pullLatestFields(card);
+    } catch (err) {
+      reportError(err, 'app.editor-refresh');
+    }
+  }
 }
 
 /**
- * Fetch the latest card event from the relays. With no cached fields this is
- * the initial load; with a cache, a strictly newer relay event silently
- * replaces it — another owner device may have published since this device last
- * looked. A fetch or decrypt failure leaves the cache untouched.
+ * Load the newest card version from the relays into the field cache — another
+ * owner device may have published since this device last looked. Runs on
+ * editor open and before anything republishes the card. An editor showing the
+ * card is re-rendered too, unless that would discard unsaved edits.
  *
- * Unsaved edits are never overwritten: the cache is then left as is (so the
- * next open loads the newer version) and the result tells saveCard to ask.
- *
- * @returns {Promise<boolean>} true if a newer, different version was not shown
+ * @param {object}   card   Stored card
+ * @param {string[]} [keys] Card keys to try for decryption
+ * @returns {Promise<boolean>} false if a newer version exists that none of the
+ *   keys can decrypt; the cache is then left untouched
  */
-async function refreshEditor(id, openSeq) {
-  const card = getCard(id);
-  if (!card) return false;
-  try {
-    const aesKey = await importCardKey(card.key);
-    const event  = await fetchCard(card.relays, card.npub, id);
-    if (!event || !getCard(id)) return false;
+async function pullLatestFields(card, keys = [card.key]) {
+  const event = await fetchCard(card.relays, card.npub, card.id);
+  if (!event || !getCard(card.id)) return true;
 
-    // Read the cache only now — a save or rotation may have run during the fetch.
-    const relayTs = event.created_at * 1000;
-    const cached  = readJson(STORAGE_KEYS.fields(id), null) || {};
-    if (relayTs <= (cached.__relayTs || 0)) return false;
+  // Read the cache only after each await — a save may have run meanwhile.
+  const relayTs = event.created_at * 1000;
+  const readCache = () => readJson(STORAGE_KEYS.fields(card.id), null) || {};
+  if (relayTs <= (readCache().__relayTs || 0)) return true;
 
-    const fields  = parseVCard(await decryptVCard(event.content, aesKey));
-    // Republishing (e.g. key rotation) bumps the timestamp without editing.
-    const changed = buildVCard({ ...fields, sourceUrl: '' }) !== buildVCard({ ...cached, sourceUrl: '' });
-    const current = openSeq === editorOpenSeq;
-    if (changed && (!current || editorSnapshot() !== editorBaseline)) return true;
-    if (!current) return false;
-
-    fields.__relayTs = relayTs;
-    localStorage.setItem(STORAGE_KEYS.fields(id), JSON.stringify(fields));
-    if (changed) {
-      restoreFields(id);
-      editorBaseline = editorSnapshot();
-    }
-  } catch (err) {
-    reportError(err, 'app.editor-refresh');
+  let fields;
+  for (const key of keys.filter(Boolean)) {
+    try {
+      fields = parseVCard(await decryptVCard(event.content, await importCardKey(key)));
+      break;
+    } catch { /* try the next key */ }
   }
-  return false;
+  const cached = readCache();
+  if (relayTs <= (cached.__relayTs || 0)) return true;
+  if (!fields) return false;
+
+  // Republishing (e.g. key rotation) bumps the timestamp without editing.
+  const changed = cardContent(fields) !== cardContent(cached);
+  localStorage.setItem(STORAGE_KEYS.fields(card.id), JSON.stringify({ ...fields, __relayTs: relayTs }));
+  if (changed && activeCardId === card.id && editorSnapshot() === editorBaseline) {
+    restoreFields(card.id);
+    editorBaseline = editorSnapshot();
+  }
+  return true;
+}
+
+/** Ask before publishing over a version from another device. */
+function confirmReplace(card, bodyKey) {
+  return openConfirmModal({
+    title:        t('dialog.confirm.generic.title'),
+    body:         t(bodyKey, { label: card.label }),
+    confirmLabel: t('dialog.save.conflict.confirm'),
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -501,6 +514,7 @@ async function refreshEditor(id, openSeq) {
 function restoreFields(id) {
   // No cache yet → render an empty form, never the previous card's values.
   const fields = readJson(STORAGE_KEYS.fields(id), null) || {};
+  editorShown = cardContent(fields);
 
   // Strip internal metadata fields
   const { __relayTs, ...fieldData } = fields;
@@ -1052,18 +1066,21 @@ async function saveCard() {
   status.textContent = t('status.publishing');
   status.className   = 'status-msg';
 
+  // Pin what is being saved — the form must not be re-rendered from here on
+  const shown     = editorShown;
+  const submitted = editorSnapshot();
+  editorBaseline  = null;
+
   try {
-    // Never publish before knowing whether another device saved in the meantime
-    const refresh = editorRefresh;
-    if (await refresh) {
-      if (!(await openConfirmModal({
-        title:        t('dialog.confirm.generic.title'),
-        body:         t('dialog.save.conflict', { label: card.label }),
-        confirmLabel: t('dialog.save.conflict.confirm'),
-      }))) {
-        status.textContent = '';
-        return;
-      }
+    // Never publish over a version from another device without asking
+    const readable = await pullLatestFields(card);
+    const latest   = readJson(STORAGE_KEYS.fields(cardId), null);
+    const conflict = !readable ? 'dialog.save.unreadable'
+      : latest && cardContent(latest) !== shown ? 'dialog.save.conflict'
+      : null;
+    if (conflict && !(await confirmReplace(card, conflict))) {
+      status.textContent = '';
+      return;
     }
     card = getCard(cardId); // may have been rotated or deleted while waiting
     if (!card || (card.mode === 'approval' && card.rotationPending)) {
@@ -1092,8 +1109,11 @@ async function saveCard() {
     const fieldsWithTs = { ...fields, __relayTs: createdAt * 1000 };
     localStorage.setItem(STORAGE_KEYS.fields(cardId), JSON.stringify(fieldsWithTs));
     localStorage.setItem(STORAGE_KEYS.relayStatus(cardId), JSON.stringify(results));
-    // The conflict, if any, is now resolved — don't ask again on the next save
-    if (editorRefresh === refresh) editorRefresh = Promise.resolve(false);
+    // Unless the editor was reopened meanwhile, the form now holds this version
+    if (editorBaseline === null) {
+      editorShown    = cardContent(fields);
+      editorBaseline = submitted;
+    }
 
     const allOk = results.every(r => r.ok);
     const okCount = results.filter(r => r.ok).length;
@@ -1229,9 +1249,6 @@ document.getElementById('btn-switch-mode').addEventListener('click', async () =>
   status.className   = 'status-msg';
 
   try {
-    const fields = readJson(STORAGE_KEYS.fields(cardId), null);
-    if (!fields || typeof fields !== 'object') throw new Error(t('status.rotate.no.fields'));
-
     // Read before changing anything: if a relay can't be read, the card must
     // stay in link mode. State already there means another device switched
     // this card — keep its access lists and rotate from it.
@@ -1241,6 +1258,14 @@ document.getElementById('btn-switch-mode').addEventListener('click', async () =>
     } catch (err) {
       if (err.code !== 'no-owner-state') throw err;
     }
+    if (!(await pullLatestFields(card, [card.key, remote?.key]))
+        && !(await confirmReplace(card, 'dialog.save.unreadable'))) {
+      status.textContent = '';
+      return;
+    }
+    const fields = readJson(STORAGE_KEYS.fields(cardId), null);
+    if (!fields || typeof fields !== 'object') throw new Error(t('status.rotate.no.fields'));
+
     const newKeyFrag = await keyToFragment(await generateKey());
     const state = remote || {
       mode: 'approval', key: newKeyFrag, keyVersion: 1,
@@ -1307,15 +1332,19 @@ document.getElementById('btn-rotate-key').addEventListener('click', async () => 
   status.className   = 'status-msg';
 
   try {
+    // Republish the newest version, not a cache another device has moved past
+    if (!(await pullLatestFields(card)) && !(await confirmReplace(card, 'dialog.save.unreadable'))) {
+      status.textContent = '';
+      return;
+    }
+
     // Generate a fresh AES key
     const newAesKey  = await generateKey();
     const newKeyFrag = await keyToFragment(newAesKey);
 
     // Re-encrypt the current cached fields with the new key
     const nsecBytes  = hexToBytes(card.nsec);
-    const fields     = (() => {
-      try { return JSON.parse(localStorage.getItem(STORAGE_KEYS.fields(activeCardId)) || 'null'); } catch { return null; }
-    })();
+    const fields     = readJson(STORAGE_KEYS.fields(card.id), null);
 
     if (!fields) {
       status.textContent = t('status.rotate.no.fields');
@@ -1323,13 +1352,13 @@ document.getElementById('btn-rotate-key').addEventListener('click', async () => 
       return;
     }
 
-    fields.sourceUrl = canonicalUrl(activeCardId, card.npub, card.relays);
+    fields.sourceUrl = canonicalUrl(card.id, card.npub, card.relays);
     const vcardText  = buildVCard(fields);
     const blob       = await encryptVCard(vcardText, newAesKey);
 
     // Re-publish with the same d-tag (NIP-33 replaces the old event on relays)
-    const results = await publishCard(card.relays, nsecBytes, activeCardId, blob);
-    localStorage.setItem(STORAGE_KEYS.relayStatus(activeCardId), JSON.stringify(results));
+    const results = await publishCard(card.relays, nsecBytes, card.id, blob);
+    localStorage.setItem(STORAGE_KEYS.relayStatus(card.id), JSON.stringify(results));
 
     // Keep the old key unless a relay holds the new version — otherwise the
     // old links would stay live while the app reports them as revoked.
@@ -1342,10 +1371,10 @@ document.getElementById('btn-rotate-key').addEventListener('click', async () => 
 
     // Persist the new key; invalidate any stored recipient trust (stale sessions)
     const cards = getCards();
-    const idx   = cards.findIndex(c => c.id === activeCardId);
+    const idx   = cards.findIndex(c => c.id === card.id);
     if (idx >= 0) { cards[idx].key = newKeyFrag; saveCards(cards); }
-    localStorage.removeItem(STORAGE_KEYS.trust(activeCardId)); // legacy key format
-    localStorage.removeItem(STORAGE_KEYS.trust(`${card.npub}:${activeCardId}`));
+    localStorage.removeItem(STORAGE_KEYS.trust(card.id)); // legacy key format
+    localStorage.removeItem(STORAGE_KEYS.trust(`${card.npub}:${card.id}`));
 
     const allOk = okCount === results.length;
     status.textContent = t(allOk ? 'status.rotated.all' : 'status.rotated.partial',
@@ -1669,6 +1698,14 @@ async function runApprovalRotation(cardId, revokePub = null, triggerButton = nul
 
     if (!card.rotationPending && payload.keyVersion < card.keyVersion) {
       throw new Error(t('access.status.stateBehind'));
+    }
+
+    // Re-encrypt the newest card version. On a retry the relays may still hold
+    // one under the replaced key, which is expected and must not block it.
+    if (!(await pullLatestFields(card, [payload.key, card.key])) && !card.rotationPending
+        && !(await confirmReplace(card, 'dialog.save.unreadable'))) {
+      setRotationStatus(cardId, '');
+      return false;
     }
 
     const remoteState = {

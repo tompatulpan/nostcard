@@ -406,6 +406,7 @@ async function testApprovalUiFlows() {
     derivePublicKey: nsec => `pub-of-${nsec}`,
     openConfirmModal: async () => confirm,
     showModeButtons() {}, renderApprovedList() {},
+    pullLatestFields: async () => true,
     pushSyncSnapshot: async () => { syncPushes++; },
     fetchOwnerState: async () => remoteOwnerState,
     fetchCard: async () => ({ created_at: 10 }),
@@ -661,36 +662,40 @@ async function testEditorRefresh() {
   const { buildVCard, parseVCard } = await import('../public/vcard.js');
   const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
 
-  let cache, form, rendered, duringFetch;
+  let cache, form, rendered, duringFetch, keyWorks;
   const context = createContext({
-    editorOpenSeq: 1, editorBaseline: 'clean', editorSnapshot: () => form,
-    getCard: () => ({ key: 'k', npub: 'n', relays: [] }), importCardKey: async k => k,
+    activeCardId: 'a', editorBaseline: 'clean', editorSnapshot: () => form,
+    getCard: () => ({}), importCardKey: async k => k,
     fetchCard: async () => { duringFetch(); return { content: buildVCard({ fn: 'Remote' }), created_at: 2 }; },
-    decryptVCard: async v => v, parseVCard, buildVCard, reportError() {},
+    decryptVCard: async v => { if (!keyWorks) throw new Error('wrong key'); return v; },
+    parseVCard, buildVCard,
     STORAGE_KEYS: { fields: id => id }, readJson: () => cache,
     localStorage: { setItem: (_k, v) => { cache = JSON.parse(v); } },
     restoreFields: () => { rendered++; },
   });
-  runInContext(functionSource(source, 'refreshEditor'), context);
+  runInContext(functionSource(source, 'cardContent'), context);
+  runInContext(functionSource(source, 'pullLatestFields'), context);
 
-  const refresh = async ({ fn = 'Local', edited = false, openSeq = 1, during = () => {} } = {}) => {
+  const pull = async ({ fn = 'Local', edited = false, during = () => {}, readable = true } = {}) => {
     cache = { fn, __relayTs: 1000 };
+    context.editorBaseline = 'clean';
     form = edited ? 'edited' : 'clean';
     rendered = 0;
     duringFetch = during;
-    return context.refreshEditor('a', openSeq);
+    keyWorks = readable;
+    return context.pullLatestFields({ id: 'a', key: 'k', relays: [] });
   };
 
-  await refresh();
-  check('editor refresh loads a newer version', cache.fn === 'Remote' && rendered === 1);
-  await refresh({ during: () => { cache = { fn: 'Saved', __relayTs: 3000 }; } });
-  check('editor refresh keeps a save made during the fetch', cache.fn === 'Saved' && rendered === 0);
-  check('editor refresh reports a conflict instead of overwriting edits',
-    await refresh({ edited: true }) === true && cache.fn === 'Local' && rendered === 0);
-  check('a republish of unchanged content is not a conflict',
-    await refresh({ fn: 'Remote', edited: true }) === false && rendered === 0);
-  await refresh({ openSeq: 0 });
-  check('a refresh from an earlier editor open is discarded', cache.fn === 'Local' && rendered === 0);
+  await pull();
+  check('a newer version is cached and shown', cache.fn === 'Remote' && rendered === 1);
+  await pull({ during: () => { cache = { fn: 'Saved', __relayTs: 3000 }; } });
+  check('a save made during the fetch is kept', cache.fn === 'Saved' && rendered === 0);
+  await pull({ edited: true });
+  check('a newer version is cached without re-rendering over edits', cache.fn === 'Remote' && rendered === 0);
+  await pull({ fn: 'Remote' });
+  check('a republish of unchanged content does not re-render', rendered === 0);
+  check('a newer version no key can read is reported and not cached',
+    await pull({ readable: false }) === false && cache.fn === 'Local');
 }
 
 async function testViewerClearing() {
