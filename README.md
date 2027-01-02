@@ -93,6 +93,8 @@ npm test                 # run the security/smoke test suites
 
 Then review the diff of `public/vendor/nostr-tools.js` (minified — check the version and that the export list in `vendor-entry.js` still matches), and commit `package.json`, `package-lock.json` and the rebuilt bundle **together** before deploying. Also worth watching [nostr-protocol/nips](https://github.com/nostr-protocol/nips) for spec changes that affect the app's custom kinds (36350–36354) or the NIPs it relies on.
 
+See the [Nostr protocol inventory](docs/nostr-protocol.md) and [future-work plan](docs/nostr-future-work.md) for current NIP usage and proposed improvements.
+
 `npm run dev` enforces the same security headers as production via `public/serve.json`. Production headers live in `public/_headers` (Cloudflare Pages). Each page also carries the CSP and referrer policy as `<meta>` tags, for hosts that ignore `_headers` — keep the resource rules in step (a `<meta>` CSP cannot set `frame-ancestors`, and it allows `ws:` for local test relays).
 
 ---
