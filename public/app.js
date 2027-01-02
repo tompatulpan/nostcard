@@ -392,11 +392,13 @@ function viewCardFromList(card) {
 // Editor — open
 // ---------------------------------------------------------------------------
 
-/** Approval cards show the access panel; link cards show switch, recovery and privacy check. */
+/** Approval cards show the access panel; link cards also show switch and privacy check; recovery applies to both modes. */
 function showModeButtons(card) {
   const isApproval = card?.mode === 'approval';
   document.getElementById('btn-access-requests').classList.toggle('hidden', !isApproval);
-  document.getElementById('btn-recovery').classList.toggle('hidden', isApproval);
+  // The 🛟 recovery passphrase applies to both modes: the card signing key
+  // never changes on approval rotations, so one recovery event covers them.
+  document.getElementById('btn-recovery').classList.remove('hidden');
   document.getElementById('btn-verify-privacy').classList.toggle('hidden', isApproval);
   document.getElementById('btn-switch-mode').classList.toggle('hidden', isApproval);
 }
@@ -4087,7 +4089,7 @@ function updateRecoveryModalState() {
 
 function openRecoveryModal() {
   const card = getCard(activeCardId);
-  if (!card || card.mode === 'approval') return;
+  if (!card) return;
   document.getElementById('recovery-label').textContent = card.label;
   document.getElementById('recovery-reveal').classList.add('hidden');
   document.getElementById('recovery-passphrase-value').value = '';
@@ -4128,7 +4130,7 @@ function pushSyncAfterRecoveryChange() {
 
 document.getElementById('btn-recovery-generate').addEventListener('click', async () => {
   const card = getCard(activeCardId);
-  if (!card || card.mode === 'approval') return;
+  if (!card) return;
 
   // Replacing an existing passphrase invalidates the old one — confirm first
   if (card.recovery && !(await openConfirmModal({
@@ -4176,7 +4178,7 @@ document.getElementById('btn-recovery-generate').addEventListener('click', async
 
 document.getElementById('btn-recovery-remove').addEventListener('click', async () => {
   const card = getCard(activeCardId);
-  if (!card || card.mode === 'approval' || !card.recovery) return;
+  if (!card || !card.recovery) return;
   if (!(await openConfirmModal({
     title:        t('dialog.confirm.generic.title'),
     body:         t('dialog.recovery.remove.confirm', { label: card.label }),

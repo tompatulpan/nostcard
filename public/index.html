@@ -504,7 +504,8 @@
         <h3 data-i18n="recover.modal.heading">Recover a card</h3>
         <p class="muted" data-i18n-html="recover.modal.body">
           Lost your keys but still have a card's share or approval invite link? Paste the link and the card's
-          recovery passphrase to restore full ownership on this device.
+          recovery passphrase to restore full ownership on this device. The passphrase is generated in the editor
+          (🛟 Recovery passphrase) and shown only once — deleting the card removes the recovery copy, so a deleted card cannot be recovered.
         </p>
         <div class="field-group">
           <label data-i18n="recover.modal.link.label">Share or approval invite link</label>
@@ -690,20 +691,33 @@
 
         <h3 data-i18n="help.gettingstarted.heading">Getting started</h3>
         <ul class="help-list">
-          <li data-i18n-html="help.gettingstarted.1">**Create my card** generates a fresh Nostr identity and encryption key inside your browser. Nothing is sent anywhere yet.</li>
+          <li data-i18n-html="help.gettingstarted.1">**Create my card** generates a fresh Nostr identity and encryption key inside your browser and publishes an empty, encrypted card to the relays right away — only ciphertext, no details.</li>
           <li data-i18n-html="help.gettingstarted.2">Fill in your details and press **Save &amp; publish** — the card is encrypted (AES-256-GCM) and published to public Nostr relays.</li>
           <li data-i18n-html="help.gettingstarted.3">Cards are **live**: saving again updates the same card, and every shared link always shows your latest details.</li>
-          <li data-i18n-html="help.gettingstarted.4">Your keys are stored only in this browser. Use **Advanced → Backup** to move to another device.</li>
+          <li data-i18n-html="help.gettingstarted.4">Your keys are stored only in this browser. Move to another device with **Advanced → Backup**, **Sync** or a per-card **Recovery passphrase** — see Backup and sync.</li>
         </ul>
 
         <h3 data-i18n="help.share.heading">Ways to share a card</h3>
         <ul class="help-list">
-          <li data-i18n-html="help.share.1">**Share link** — the decryption key is in the <code>#fragment</code> of the URL. Anyone with the full link can view the card in any browser — no app, no account.</li>
+          <li data-i18n-html="help.share.1">**Share link** — for link-mode cards, the decryption key is in the <code>#fragment</code> of the URL. Anyone with the full link can view the card in any browser — no app, no account. Approval-mode cards share an invite link with no key instead (see Approval sharing).</li>
           <li data-i18n-html="help.share.compact">**Compact link** — the same card as <code>naddr</code> + key with no web address. It cannot be opened in a browser directly — paste it under Contacts instead (or use **Add by link** on the front page). If you also received a web address, you can ignore it — the app never needs it; the card address and key are what matter.</li>
           <li data-i18n-html="help.share.2">**QR code** — the share dialog shows the link as a scannable QR code.</li>
           <li data-i18n-html="help.share.3">**Add-to-contacts link** — opening it downloads the card as a <code>.vcf</code> file straight into the contacts app.</li>
           <li data-i18n-html="help.share.4">**In-person pairing** — exchange cards with someone standing next to you (see below).</li>
           <li data-i18n-html="help.share.5">**Paste a link** — under Contacts, paste any share link to add it as a contact. The card is fetched inside the app, so the link is never opened as a page and never lands in the browser's history.</li>
+        </ul>
+
+        <h3 data-i18n="help.approval.heading">Approval sharing</h3>
+        <p class="muted" data-i18n-html="help.approval.intro">
+          Approval mode replaces the secret link with an invite link that contains no key — safe to post publicly.
+          People who want the card request access, and you approve each one individually.
+        </p>
+        <ul class="help-list">
+          <li data-i18n-html="help.approval.1">**Create or switch** — new cards choose the mode at creation; existing link cards can switch with the editor's **Switch to approval mode**. Switching is one-way: existing secret links, saved links and paired connections for the card stop working.</li>
+          <li data-i18n-html="help.approval.2">**Invite link** — holds no key. Anyone who opens it can request access, but only people you approve can read the card.</li>
+          <li data-i18n-html="help.approval.3">**Access requests** — people who open the invite link appear in the editor under **Access requests**. Compare the six verification words by phone or in person and type them in to approve.</li>
+          <li data-i18n-html="help.approval.4">**Revoke and rotate** — removing a person stops their future access; rotate the key to cut off every earlier grant at once. What an approved person has already seen cannot be taken back.</li>
+          <li data-i18n-html="help.approval.5">**Recovery** — approval cards support the same 🛟 recovery passphrase as link cards. Recovering with the invite link plus the passphrase also restores the current key and the approved-recipient list.</li>
         </ul>
 
         <h3 data-i18n="help.install.heading">Use as an app on your phone</h3>
@@ -719,10 +733,10 @@
           simple servers that anyone can run. This website is just a static interface; the card data lives on the relays.
         </p>
         <ul class="help-list">
-          <li data-i18n-html="help.tech.1">**Encryption:** AES-256-GCM via the browser's built-in Web Crypto API. The key never leaves your browser except inside the link's <code>#fragment</code> — which browsers never send to any server.</li>
-          <li data-i18n-html="help.tech.2">**Relays:** they store only ciphertext. A relay operator can see when the card was updated — never the card name or your contact details. Cards published with older app versions may still carry the name until they are re-saved.</li>
-          <li data-i18n-html="help.tech.3">**No lock-in:** because the data lives on the relays and the key in the link, a card can be opened from any deployment of this app — even one hosted on <code>localhost</code>.</li>
-          <li data-i18n-html="help.tech.4">**Deletion is best-effort:** deleting a card sends a NIP-09 deletion request. Well-behaved relays comply, but an archived relay may keep a copy — this is a property of all public relays.</li>
+          <li data-i18n-html="help.tech.1">**Encryption:** AES-256-GCM via the browser's built-in Web Crypto API. For link-mode cards, the key is in the link's <code>#fragment</code> (which browsers never send to any server). It is readable in your backup file and encrypted in sync snapshots, pairing handshakes, approval grants and owner state. The recovery copy encrypts the card's signing key, not its AES key.</li>
+          <li data-i18n-html="help.tech.2">**Relays:** they store only ciphertext. A relay operator can see when the card was updated — never the card name or your contact details. For approval-mode cards, relays can also see that access requests exist, roughly how many people are approved, and when the key rotates. Cards published with older app versions may still carry the name until they are re-saved.</li>
+          <li data-i18n-html="help.tech.3">**No lock-in:** card data lives on the relays, so cards can be opened from any deployment of this app — even one hosted on <code>localhost</code> — when you have the share link or approval access.</li>
+          <li data-i18n-html="help.tech.4">**Deletion is best-effort:** deleting a card sends a NIP-09 deletion request that also covers its recovery copy and approval state. Well-behaved relays comply, but an archived relay may keep a copy — this is a property of all public relays. After a successful deletion the card cannot be recovered; if a relay ignores the request, the card — and its recovery — stay possible there.</li>
         </ul>
 
         <h3 data-i18n="help.trust.heading">Trust models</h3>
@@ -732,29 +746,30 @@
         <ul class="help-list">
           <li data-i18n-html="help.trust.trusted">**My personal device** — the link is saved locally for quick access and the device is remembered for 30 days. Bookmarking is encouraged and downloading the contact as a .vcf is allowed.</li>
           <li data-i18n-html="help.trust.public">**Shared or public computer** — nothing is saved. The session auto-clears when the tab is hidden, after 5 minutes, or on "Done". Downloading is disabled, the page's URL is scrubbed from the address bar and history, and the app restores the only setting it can write here (the language). The browser's own records (typed URLs, synced history) are beyond any web page — for those, use a private/incognito window. Treat it as a danger zone: assume anything on the screen can be recorded — keyloggers and screen capture are beyond any web app.</li>
-          <li data-i18n-html="help.trust.link">**The link is the password** — anyone holding the full link can read the card. For extra safety, send the base link and the <code>#key</code> part through two different channels (e.g. email + Signal).</li>
+          <li data-i18n-html="help.trust.link">**The link is the password** — anyone holding the full link can read the card. For extra safety, send the base link and the <code>#key</code> part through two different channels (e.g. email + Signal). Approval invite links hold no key: recipients can only ask for access until you approve them.</li>
         </ul>
 
         <h3 data-i18n="help.pair.heading">In-person pairing (Connect)</h3>
         <p class="muted" data-i18n-html="help.pair.body">
           **+ Connect** starts a mutual exchange: you get a QR code, the other person scans it, and you each pick which of your cards to share.
-          Both cards end up saved under Contacts. The handshake is an encrypted exchange over the relays and the code stops working after
+          Link-mode cards end up saved under Contacts on both sides; approval-mode cards are granted instead — the key is delivered to approved recipients in an encrypted grant, not in the invite link.
+          The handshake is an encrypted exchange over the relays and the code stops working after
           30 minutes — only accept when the person is actually in front of you. Treat the code like a password: if someone may have
           photographed it, rotate your card key afterwards to be safe.
         </p>
 
         <h3 data-i18n="help.access.heading">Controlling your data</h3>
         <ul class="help-list">
-          <li data-i18n-html="help.access.1">**Rotate key** — generates a new encryption key and re-publishes the card. All previous share links stop working immediately.</li>
-          <li data-i18n-html="help.access.2">**Delete card** — removes the card from this device and sends a deletion request to all relays (best-effort).</li>
-          <li data-i18n-html="help.access.3">**Verify privacy** — the editor's privacy proof shows exactly what a relay can see versus what the key unlocks.</li>
+          <li data-i18n-html="help.access.1">**Rotate key** — generates a new encryption key and re-publishes the card. All previous share links stop working immediately. On approval-mode cards, approved people are re-granted automatically and revoked people stay out.</li>
+          <li data-i18n-html="help.access.2">**Delete card** — removes the card from this device and sends a deletion request to all relays (best-effort). The request also removes the card's passphrase-protected recovery copy, so a successfully deleted card can no longer be recovered. If a relay ignores the request, the card stays readable — and recoverable — there.</li>
+          <li data-i18n-html="help.access.3">**Verify privacy** — the editor's privacy proof (link-mode cards) shows exactly what a relay can see versus what the key unlocks.</li>
         </ul>
 
         <h3 data-i18n="help.backup.heading">Backup and sync</h3>
         <ul class="help-list">
           <li data-i18n-html="help.backup.1">**Backup** exports a JSON file containing everything, including your private keys. Anyone with that file controls your cards — store it securely.</li>
           <li data-i18n-html="help.backup.2">**Sync** publishes an encrypted snapshot of your cards to your relays using a generated passphrase. Enter the same passphrase on another device to pull it in — anyone with the passphrase can read and overwrite the snapshot, so keep it secret.</li>
-          <li data-i18n-html="help.backup.3">**Recovery passphrase** — set per card from the editor's 🛟 button: a passphrase-encrypted copy of the card's signing key is published to its relays. If you lose the device (no backup, no sync), **Advanced → Recover card** with the card's share link and the passphrase restores full ownership — edit, rotate key and delete.</li>
+          <li data-i18n-html="help.backup.3">**Recovery passphrase** — set per card from the editor's 🛟 button: a passphrase-encrypted copy of the card's signing key is published to its relays. The passphrase is generated for you and shown only once — never share it with card recipients. If you lose the device (no backup, no sync), **Advanced → Recover card** with the card's share or approval invite link and the passphrase restores full ownership — edit, rotate key and delete. Deleting the card also deletes the recovery copy, so a successfully deleted card cannot be recovered.</li>
         </ul>
 
         <div class="modal-actions" style="margin-top:1.5rem">
