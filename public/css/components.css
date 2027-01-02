@@ -511,6 +511,14 @@
 
 .saved-link-info { flex: 1; min-width: 0; }
 
+/* Only the name truncates; badges wrap to their own line when space is short. */
+.saved-link-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
 .saved-link-label {
   display: block;
   font-weight: 700;

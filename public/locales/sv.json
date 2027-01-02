@@ -380,6 +380,8 @@
   "connections.notYetFetched": "Hämtar…",
   "contacts.badge.paired": "🤝 Ihopparad",
   "contacts.badge.paired.title": "Ni parade ihop er personligen — ni har varandras kort",
+  "contacts.badge.approval": "🛡️ Godkänd",
+  "contacts.badge.approval.title": "Delad i godkännandeläge — länken innehåller ingen nyckel, och åtkomsten beviljades dig personligen och kan återkallas",
 
   "pair.start.heading": "Anslut med någon",
   "pair.start.pick.body": "Välj vilket kort som ska delas när de skannar denna kod.",

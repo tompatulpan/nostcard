@@ -380,6 +380,8 @@
   "connections.notYetFetched": "Fetching…",
   "contacts.badge.paired": "🤝 Paired",
   "contacts.badge.paired.title": "You paired in person — you both hold each other's card",
+  "contacts.badge.approval": "🛡️ Approval",
+  "contacts.badge.approval.title": "Shared with approval mode — the link holds no key, and access was granted to you personally and can be revoked",
 
   "pair.start.heading": "Connect with someone",
   "pair.start.pick.body": "Choose which card to share when they scan this code.",

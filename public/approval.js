@@ -286,6 +286,16 @@ export function buildInviteUrl(origin, cardPath, naddr) {
 }
 
 /**
+ * True when `url` is an approval invite link — the keyless form carrying
+ * invite=1, as built by buildInviteUrl. Used to mark approval-shared contacts.
+ * @param {string} url
+ * @returns {boolean}
+ */
+export function isInviteUrl(url) {
+  try { return new URL(url).searchParams.get('invite') === '1'; } catch { return false; }
+}
+
+/**
  * The share output for a card. Approval cards yield only the invite link —
  * never the AES key; link-mode cards yield the secret link as before.
  * @param {object} card stored card object

@@ -756,7 +756,7 @@ async function testViewerClearing() {
   const screens = app.indexOf('const ALL_SCREENS');
   runInContext(app.slice(screens, app.indexOf(';', screens) + 1), context);
   for (const name of ['showScreen', 'resetCvView', 'renderCvCard', 'renderSavedLinks',
-    'ownOriginLink', 'parsePastedShareLink', 'buildContactShareUrl']) {
+    'ownOriginLink', 'parsePastedShareLink', 'buildContactShareUrl', 'buildApprovalBadge']) {
     runInContext(functionSource(app, name), context);
   }
   const page = createContext({ ...globals, approvalSession: false, cardFullUrl: null });
@@ -794,6 +794,59 @@ async function testViewerClearing() {
   walk(get('saved-links-list')).find(el => el.textContent === 'btn.open').click();
   check('a previously stored foreign link opens on this origin',
     opened === `https://nostcard.test/card?naddr=${naddr}#KEY`);
+
+  savedLinks = [{ url: `https://nostcard.test/card?naddr=${naddr}&invite=1`, label: 'Anna' }];
+  context.renderSavedLinks();
+  check('an approval invite contact shows the approval badge',
+    walk(get('saved-links-list')).some(el => el.textContent === 'contacts.badge.approval'));
+  savedLinks = [{ url: `https://nostcard.test/card?naddr=${naddr}#KEY`, label: 'Bob' }];
+  context.renderSavedLinks();
+  // The stub container keeps children across renders (innerHTML='' is a no-op
+  // there), so check only the row from this render pass.
+  check('a secret-link contact shows no approval badge',
+    !walk(get('saved-links-list').children.at(-1)).some(el => el.textContent === 'contacts.badge.approval'));
+}
+
+async function testConnectionRefreshKeepsBadges() {
+  const { readFile } = await import('node:fs/promises');
+  const { createContext, runInContext } = await import('node:vm');
+  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+
+  // As in the real DOM, assigning textContent removes an element's children
+  const all = el => el.children.flatMap(child => [child, ...all(child)]);
+  const make = () => {
+    let text = '';
+    const el = {
+      className: '', dataset: {}, children: [],
+      get textContent() { return text; },
+      set textContent(value) { text = value; el.children = []; },
+      appendChild(child) { el.children.push(child); },
+      addEventListener() {},
+      querySelector: selector => all(el).find(child => child.className.split(' ').includes(selector.slice(1))) || null,
+    };
+    return el;
+  };
+  const list = make();
+  const conn = { id: 'c1', peerNaddr: 'peer', peerKey: 'k', peerMode: 'approval', peerLabel: 'Alex' };
+  const context = createContext({
+    document: { createElement: make, querySelector: () => list.children[0] },
+    t: key => key, getConnectionFields: () => null, saveConnectionFields() {}, formatDate: () => '',
+    naddrDecode: () => ({ relays: ['relay'], pubkey: 'p', identifier: 'i' }), isValidRelayUrl: () => true,
+    fetchCard: async () => ({ content: '' }), readJson: () => ({ 'p:i': { nsec: '00' } }),
+    STORAGE_KEYS: {}, hexToBytes: v => v, fetchGrant: async () => ({ content: 'grant' }),
+    approval: { conversationKeyFor: () => 'ck', grantTag: async () => 'tag', decryptPayload: () => ({ key: 'k' }) },
+    fragmentToKey: async key => key, decryptVCard: async () => '', parseVCard: () => ({ fn: 'Alexandra' }),
+    saveConnections() {}, reportError() {},
+  });
+  for (const name of ['buildApprovalBadge', 'renderConnectionRow', 'refreshConnections']) {
+    runInContext(functionSource(app, name), context);
+  }
+  context.renderConnectionRow(list, conn);
+  await context.refreshConnections([conn]);
+
+  const texts = all(list).map(el => el.textContent);
+  check('a connection refresh updates the name and keeps both badges',
+    ['Alexandra', 'contacts.badge.paired', 'contacts.badge.approval'].every(text => texts.includes(text)));
 }
 
 async function testManifestKeepsKeysLocal() {
@@ -822,6 +875,7 @@ await testVCardExport();
 await testBackupFieldOwnership();
 await testEditorRefresh();
 await testViewerClearing();
+await testConnectionRefreshKeepsBadges();
 await testManifestKeepsKeysLocal();
 
 const failed = results.filter(r => !r.ok);

@@ -2642,6 +2642,15 @@ document.getElementById('modal-advanced').addEventListener('click', e => {
 // pointing at an already-paired card is hidden so each contact appears once.
 // ---------------------------------------------------------------------------
 
+/** Badge marking a contact whose card is shared via approval mode. */
+function buildApprovalBadge() {
+  const badge = document.createElement('span');
+  badge.className = 'relay-badge relay-badge--ok';
+  badge.title = t('contacts.badge.approval.title');
+  badge.textContent = t('contacts.badge.approval');
+  return badge;
+}
+
 function renderSavedLinks() {
   const connections = getConnections();
   const links       = getSavedLinks();
@@ -2669,13 +2678,17 @@ function renderSavedLinks() {
 
     const info = document.createElement('div');
     info.className = 'saved-link-info';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'saved-link-title';
     const nameEl = document.createElement('span');
     nameEl.className   = 'saved-link-label';
     nameEl.textContent = link.label || 'Contact';
+    titleEl.appendChild(nameEl);
+    if (approval.isInviteUrl(link.url)) titleEl.appendChild(buildApprovalBadge());
     const dateEl = document.createElement('span');
     dateEl.className   = 'saved-link-date';
     dateEl.textContent = saved;
-    info.appendChild(nameEl);
+    info.appendChild(titleEl);
     info.appendChild(dateEl);
 
     const actions = document.createElement('div');
@@ -2868,6 +2881,8 @@ function renderConnectionRow(container, conn) {
   // Label: the peer's actual name (from their vCard) — same as link-shared
   // rows where link.label IS the contact's fn. Falls back to the pairing
   // label until the vCard has been fetched.
+  const titleEl = document.createElement('div');
+  titleEl.className = 'saved-link-title';
   const nameEl = document.createElement('span');
   nameEl.className = 'saved-link-label';
   nameEl.textContent = cached?.fn || conn.peerLabel || 'Connection';
@@ -2875,13 +2890,15 @@ function renderConnectionRow(container, conn) {
   badge.className = 'relay-badge relay-badge--ok';
   badge.title = t('contacts.badge.paired.title');
   badge.textContent = t('contacts.badge.paired');
-  nameEl.appendChild(badge);
+  titleEl.appendChild(nameEl);
+  titleEl.appendChild(badge);
+  if (conn.peerMode === 'approval') titleEl.appendChild(buildApprovalBadge());
 
   const dateEl = document.createElement('span');
   dateEl.className = 'saved-link-date conn-meta';
   dateEl.textContent = formatDate(conn.updatedAt || conn.pairedAt);
 
-  info.appendChild(nameEl);
+  info.appendChild(titleEl);
   info.appendChild(dateEl);
 
   const actions = document.createElement('div');
@@ -2959,12 +2976,7 @@ async function refreshConnections(connections) {
       const row = document.querySelector(`.saved-link-row[data-conn-id="${conn.id}"]`);
       if (row) {
         const labelEl = row.querySelector('.saved-link-label');
-        if (labelEl && fields.fn) {
-          // Preserve the paired badge appended to the label
-          const badge = labelEl.querySelector('.relay-badge');
-          labelEl.textContent = fields.fn;
-          if (badge) labelEl.appendChild(badge);
-        }
+        if (labelEl && fields.fn) labelEl.textContent = fields.fn;
         const dateEl = row.querySelector('.conn-meta');
         if (dateEl) dateEl.textContent = formatDate(conn.updatedAt || conn.pairedAt);
       }
