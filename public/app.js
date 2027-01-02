@@ -2750,6 +2750,7 @@ async function addContactFromPaste() {
 // ---------------------------------------------------------------------------
 
 document.getElementById('btn-connections-new').addEventListener('click', () => go('/pair'));
+document.getElementById('btn-cards-connect').addEventListener('click', () => go('/pair'));
 
 function renderConnectionRow(container, conn) {
   const cached = getConnectionFields(conn.id);
