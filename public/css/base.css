@@ -242,6 +242,9 @@ textarea { resize: vertical; }
 .btn-teal       { background: var(--teal); color: var(--on-accent); }
 .btn-teal:hover:not(:disabled)       { background: var(--teal-h); }
 
+.btn-yellow       { background: var(--yellow); color: var(--on-yellow); }
+.btn-yellow:hover:not(:disabled)       { background: var(--yellow-h); }
+
 /* Public mode: red Done button */
 .btn-done-public { background: var(--danger); color: var(--on-accent); }
 .btn-done-public:hover { background: var(--danger-h); }
